@@ -17,6 +17,7 @@ npm i -g fleet-node
 fleet-node join https://hub.example <token> --host box-a
 fleet-node run      # until ctrl-c
 fleet-node status   # what it may do, and how its last request went
+fleet-node install           # put it in a place of its own, with a launcher
 fleet-node units --systemd   # or --launchd: print a file that keeps it running
 ```
 

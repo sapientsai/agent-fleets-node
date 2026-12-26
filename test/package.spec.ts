@@ -6,11 +6,12 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
 import ts from "typescript"
-import { beforeAll, describe, expect, it, vi } from "vitest"
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest"
 
 import { batchBytes } from "../src/contract"
 import { placesIn } from "../src/files"
 import { batches } from "../src/fixtures"
+import { LAUNCHER_VERSION } from "../src/launcher"
 import { fakeHub, joined, tempHome } from "./fixture"
 
 const BUNDLED = ["fleet-collector", "functype", "functype-log"]
@@ -22,6 +23,7 @@ type Package = Readonly<Record<"name" | "version" | "license", string>> & {
   readonly devDependencies: Readonly<Record<string, string>>
   readonly bin: Readonly<Record<string, string>>
   readonly engines: { readonly node: string }
+  readonly fleetNode: { readonly launcher: number }
   readonly scripts: Readonly<Record<string, string>>
 }
 const pkg = JSON.parse(readFileSync("package.json", "utf8")) as Package
@@ -67,6 +69,10 @@ describe("the source", () => {
 })
 
 describe("package.json", () => {
+  it("says which launcher this version needs, and that is no newer than the one that it brings", () => {
+    expect(pkg.fleetNode.launcher).toBeGreaterThan(0)
+    expect(pkg.fleetNode.launcher).toBeLessThanOrEqual(LAUNCHER_VERSION)
+  })
   it("needs no other package to run", () => {
     expect([pkg.name, pkg.license, pkg.bin]).toEqual(["fleet-node", "MIT", { "fleet-node": "dist/cli.js" }])
     expect([pkg.dependencies, pkg.optionalDependencies]).toEqual([undefined, undefined])
@@ -107,11 +113,11 @@ describe("what is built", () => {
       env: { ...process.env, NODE_ENV: "production" },
     })
     expect([run.status, run.stderr]).toEqual([0, expect.any(String)])
-    spawnSync("cp", ["package.json", dirname(dist)])
+    spawnSync("cp", ["package.json", "LICENSE", dirname(dist)])
   }, 120_000)
 
   it("is one file for each entry, with its types, and no map", () => {
-    const names = ["cli", "contract", "fixtures"].flatMap((n) => [`${n}.d.ts`, `${n}.js`])
+    const names = ["cli", "contract", "fixtures", "launch"].flatMap((n) => [`${n}.d.ts`, `${n}.js`])
     expect(readdirSync(dist).toSorted()).toEqual(names)
   })
   it("asks for nothing but Node, and its types for functype besides", () => {
@@ -142,6 +148,7 @@ describe("what is built", () => {
       await vi.waitFor(() => expect(hub.seen).not.toEqual([]), 15_000)
     } finally {
       child.kill("SIGTERM")
+      writeFileSync(path, readFileSync("package.json", "utf8"))
     }
     expect(await over).toBe(0)
     const { version } = JSON.parse(readFileSync("node_modules/fleet-collector/package.json", "utf8")) as Package
@@ -155,10 +162,41 @@ describe("what is built", () => {
     const status = node(join(dist, "cli.js"), "status")
     expect([status.status, status.stdout]).toEqual([1, expect.stringContaining("joined    no: ")])
   })
-  it("prints a unit that runs the built file itself", () => {
-    const { status, stdout } = node(join(dist, "cli.js"), "units", "--systemd")
-    expect([status, stdout]).toEqual([0, expect.stringContaining(`dist/cli.js" run`)])
+  it("has a launcher that is small, and holds nothing but its own code", () => {
+    expect(new Set(askedFor(built("launch.js")))).toEqual(
+      new Set(["node:child_process", "node:fs/promises", "node:os", "node:path"]),
+    )
+    expect(Buffer.byteLength(built("launch.js"))).toBeLessThan(4000)
   })
+  it("installs itself, and then its launcher keeps it running, and it ends with its launcher", async () => {
+    const [hub, own] = [await fakeHub(), tempHome()]
+    const p = joined(placesIn(own), hub.url)
+    const env = { HOME: own, PATH: process.env.PATH }
+    const put = spawnSync(process.execPath, [join(dist, "cli.js"), "install"], { encoding: "utf8", env })
+    expect([put.status, put.stderr]).toEqual([0, ""])
+    const launcher = join(p.code, "launcher.mjs")
+    const start = () => {
+      const child = spawn(process.execPath, [launcher], { env, stdio: ["ignore", "ignore", "pipe"] })
+      onTestFinished(() => void child.kill("SIGKILL"))
+      const over = new Promise((done) => child.once("exit", (code, signal) => done(code ?? signal)))
+      // The program holds this pipe too, so it closes only when both have ended.
+      const allOver = new Promise((done) => child.stderr.once("close", done))
+      child.stderr.resume()
+      return { child, over, allOver }
+    }
+    const synced = (n: number) => vi.waitFor(() => expect(hub.seen.length).toBeGreaterThanOrEqual(n), 15_000)
+    const first = start()
+    await synced(1)
+    expect(hub.seen[0]!.body.node).toMatchObject({ launcherVersion: 1, programVersion: pkg.version, update: null })
+    first.child.kill("SIGTERM")
+    expect(await first.over).toBe(0)
+    await first.allOver
+    const second = start()
+    await synced(2)
+    second.child.kill("SIGKILL")
+    expect(await second.over).toBe("SIGKILL")
+    await second.allOver
+  }, 60_000)
   it("lets a program sign the same bytes, by the names that it imports", () => {
     const code = `
       import { batchBytes, batchChallenge, batchIn } from "fleet-node/contract"

@@ -8,6 +8,7 @@ import { type Either, Left, None, Option, Right } from "functype"
 
 import { idIn } from "./contract"
 import { jsonIn, type Places, readOwn } from "./files"
+import { isVersion } from "./launcher"
 
 /** An update that is under way: the version, and the order that asked for it. */
 export type Coming = { readonly version: string; readonly id: string }
@@ -32,11 +33,6 @@ export type Pointer = {
 type Fields = Readonly<Record<string, unknown>>
 const isObject = (v: unknown): v is Fields => typeof v === "object" && v !== null && !Array.isArray(v)
 const isWhole = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0
-const NUMBER = "(?:0|[1-9]\\d{0,14})"
-const PART = `(?:${NUMBER}|\\d*[a-z-][0-9a-z-]*)`
-const VERSION = new RegExp(`^${NUMBER}(?:\\.${NUMBER}){2}(?:-${PART}(?:\\.${PART})*)?$`)
-/** It names a folder, so it may hold nothing that leads out of one, and no capitals, which some disks take for small letters. */
-const isVersion = (v: unknown): v is string => typeof v === "string" && v.length <= 64 && VERSION.test(v)
 
 /** Right(None) for null. Left when it is neither null nor what it should be. */
 const orNull = <T extends object | string>(v: unknown, read: (v: unknown) => Option<T>): Either<Error, Option<T>> =>

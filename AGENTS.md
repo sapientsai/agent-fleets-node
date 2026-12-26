@@ -6,13 +6,14 @@ This file guides coding agents, and people, who work in this repository.
 
 `fleet-node` is a program for each machine. It asks a hub for work, and does only what the machine's own `policy.json` allows. The repository is `agent-fleets-node`, and on npm it is `fleet-node`. README.md is for a new reader, and `docs/node.md` describes all that it does.
 
-- `src/cli.ts` starts the program, and `src/command.ts` is its commands: `join`, `run`, `status` and `units`.
+- `src/cli.ts` starts the program, and `src/command.ts` is its commands: `join`, `run`, `status`, `install` and `units`.
 - `src/contract.ts` is what a hub and a node say to each other, as pure functions. It is published as `fleet-node/contract`.
 - `src/fixtures.ts` is made-up messages as plain data. It is published as `fleet-node/fixtures`.
 - `src/node.ts` is the node itself: it syncs, and takes and settles orders. `src/hub.ts` makes the requests.
 - `src/policy.ts` says what is allowed. `src/audit.ts` and `src/outbox.ts` keep what was done, and what the hub doesn't know yet.
 - `src/job.ts` runs a job or a command. `src/root.ts` asks `sudo` for the helper, whose text is in `src/helper.ts`.
 - `src/about.ts` is what the node tells of itself with each sync. `src/pointer.ts` reads `update.json`.
+- `src/launcher.ts` keeps one version of the program running, and `src/launch.ts` starts it. `src/install.ts` puts both on the machine.
 - `src/files.ts` and `src/folders.ts` say which files can be trusted. `src/units.ts` is the text of the systemd and launchd files.
 
 ## Checks
@@ -49,6 +50,15 @@ It must pass on Node 24 and 26, on Linux and macOS. `.github/workflows/node.js.y
 - **The types are not built in.** They ask for `functype`, which is an optional peer dependency. With a copy of its types in here, TypeScript runs out of memory in a program that uses both.
 - **It runs nothing when it is installed.** Never add an install script.
 - **The contract and the fixtures touch nothing:** no files, no programs, no network.
+
+## The launcher
+
+It is the one part that no update replaces, so an old one must go on working with every later version.
+
+- **It asks for nothing but Node,** and imports no other file of `src`. Keep it small.
+- **What the two agree on never changes:** the launcher runs `versions/<version>/dist/cli.js run` with a message channel, and gives its number in `FLEET_NODE_LAUNCHER`. The program stops itself when the channel closes.
+- **Raise `LAUNCHER_VERSION` when it does something else.** A test holds the hash of its source. `install` replaces only a launcher with a lower number.
+- **`fleetNode.launcher` in `package.json`** is the lowest number that this version of the program can work with.
 
 ## Changing the contract
 

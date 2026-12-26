@@ -1,9 +1,9 @@
 /** `fleet-node` as a person runs it. */
 import { spawn } from "node:child_process"
-import { readFileSync, statSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 
 import { placesIn } from "../src/files"
 import {
@@ -13,6 +13,7 @@ import {
   events,
   fakeHub,
   jobOrder,
+  joined,
   places,
   put,
   script,
@@ -106,5 +107,45 @@ describe("fleet-node run", () => {
     expect((await call(p, "status")).out).toMatch(/results {3}1 not sent yet/)
     put(join(p.state, "status.json"), "x")
     expect((await call(p, "status")).out).toContain("last sync none yet")
+  }, 30_000) /** A node with a job that takes its time to end. With a channel, it is as a launcher starts it. */
+  const busy = async (env: Readonly<Record<string, string>>, isLaunched: boolean) => {
+    const [hub, home] = [await fakeHub(), tempHome()]
+    const p = joined(placesIn(home), hub.url)
+    const ready = join(home, "ready")
+    const slow = `process.on("SIGTERM", () => setTimeout(() => process.exit(), 700));
+      require("fs").writeFileSync(${JSON.stringify(ready)}, ""); setTimeout(() => {}, 60000)`
+    writePolicy(p, { slow: script(slow, 60) })
+    hub.orders.push(jobOrder("slow"))
+    const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", "run"], {
+      env: { PATH: process.env.PATH, HOME: home, ...env },
+      stdio: ["ignore", "ignore", "ignore", ...(isLaunched ? (["ipc"] as const) : [])],
+    })
+    onTestFinished(() => void child.kill("SIGKILL"))
+    const over = new Promise((done) => child.once("exit", (code, signal) => done(code ?? signal)))
+    await vi.waitFor(() => expect(existsSync(ready)).toBe(true), 15_000)
+    const twice = async (): Promise<void> => {
+      child.kill("SIGINT")
+      await new Promise((go) => setTimeout(go, 200))
+      child.kill("SIGINT")
+    }
+    return { child, over, hub, p, twice }
+  }
+  const LAUNCHED = { FLEET_NODE_LAUNCHER: "3" }
+  it("tells its launcher's number, and takes a ctrl-c that comes twice for one", async () => {
+    const { over, hub, p, twice } = await busy(LAUNCHED, true)
+    expect(hub.seen[0]!.body.node).toMatchObject({ launcherVersion: 3 })
+    await twice()
+    expect([await over, events(p).at(-1)]).toEqual([0, "result"])
+  }, 30_000)
+  it("stops itself and its job when the channel to its launcher closes", async () => {
+    const { child, over, p } = await busy(LAUNCHED, true)
+    child.disconnect()
+    expect([await over, events(p).at(-1)]).toEqual([0, "result"])
+  }, 30_000)
+  it("has no launcher without a channel, and then a second ctrl-c ends it at once", async () => {
+    const { over, hub, twice } = await busy(LAUNCHED, false)
+    expect(hub.seen[0]!.body.node).toMatchObject({ launcherVersion: null })
+    await twice()
+    expect(await over).toBe("SIGINT")
   }, 30_000)
 })

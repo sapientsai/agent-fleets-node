@@ -46,4 +46,4 @@ const alone = (name: string, clean: boolean) => ({
   },
 })
 
-export default [alone("cli", true), alone("contract", false), alone("fixtures", false)]
+export default [alone("cli", true), alone("launch", false), alone("contract", false), alone("fixtures", false)]

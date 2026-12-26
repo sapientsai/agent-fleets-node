@@ -1,10 +1,11 @@
-/** `fleet-node join | run | status | units`. */
-import { realpathSync } from "node:fs"
+/** `fleet-node join | run | status | install | units`. */
+import { existsSync } from "node:fs"
 import { homedir, hostname, userInfo } from "node:os"
+import { isAbsolute } from "node:path"
 import { parseArgs } from "node:util"
 
 import { gpuReader, hostFor, nameHint, readerFor, take } from "fleet-collector"
-import { type Either, Left, None, Option, Right, Try } from "functype"
+import { type Either, Left, List, None, Option, Right, Try } from "functype"
 
 import { hubIn, loadConfig, saveConfig } from "./config"
 import { isHigh, JOIN_VERSION, joinAnswerIn, joinRequestIn } from "./contract"
@@ -12,6 +13,8 @@ import { because, jsonIn, makeOwnDir, type Places, placesIn, readOwn } from "./f
 import { folderFault } from "./folders"
 import { HELPER_HINTS, helperText, sudoersHints, sudoersText } from "./helper"
 import { ask } from "./hub"
+import { install, launcherPath } from "./install"
+import { LAUNCHER_ENV, nodePath } from "./launcher"
 import { log } from "./log"
 import { type NodeStatus, runNode, statusPath } from "./node"
 import { loadOutbox } from "./outbox"
@@ -21,7 +24,9 @@ import { unitHints, type UnitKind, unitText } from "./units"
 const USAGE = `fleet-node join <hub-url> <token> [--host <name>]   join a hub, with a token that it gave for this machine
 fleet-node run                                     ask the hub every 10 seconds, until stopped
 fleet-node status                                  what this node may do, and how its last request went
-fleet-node units --systemd | --launchd             print a file that keeps "run" going, and say where to save it
+fleet-node install [--set-current]                 put this version and its launcher in ~/.local/lib/fleet-node
+fleet-node units --systemd | --launchd             print a file that keeps it running, and say where to save it
+                 [--node <path>]                   with this Node in it, by its full path
 fleet-node units --helper                          print the helper that a system update, a restart and root commands need
 fleet-node units --sudoers [--root]                print the lines that let sudo run it, with root commands only for --root
 
@@ -92,16 +97,38 @@ const joinHub = (places: Places, args: ReadonlyArray<string>, given: Option<stri
       }),
   )
 
+/** Its number, when a launcher started this program and holds the channel to it. */
+const launcherOf = (): Option<number> =>
+  Option(process.env[LAUNCHER_ENV])
+    .filter((n) => process.send !== undefined && /^[1-9]\d{0,5}$/.test(n))
+    .map(Number)
 const run = async (places: Places): Promise<number> => {
   const config = loadConfig(places)
   if (config.isLeft()) return fails(1, config.value.message)
   const stop = new AbortController()
   // With no SIGHUP here, a terminal that closes would leave a job running by itself.
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const
-  signals.forEach((s) => process.once(s, () => stop.abort()))
+  const launcher = launcherOf()
+  const end = (): void => stop.abort()
+  launcher.fold(
+    // A second ctrl-c ends it at once.
+    () => signals.forEach((s) => process.once(s, end)),
+    () => {
+      // Its launcher passes on the ctrl-c that this gets too, and that is no second one.
+      signals.forEach((s) => process.on(s, end))
+      // Without its launcher it stops: the next launcher starts another, and two must never run.
+      process.once("disconnect", end)
+      if (!process.connected) end()
+    },
+  )
   const reader = readerFor(process.platform)
   const gpu = gpuReader()
-  await runNode({ places, stop: stop.signal, read: (host) => take(reader, gpu.next, host, process.platform) })
+  await runNode({
+    ...{ places, launcher, stop: stop.signal },
+    read: (host) => take(reader, gpu.next, host, process.platform),
+  })
+  // An open channel would keep this program from its end. One that is no launcher's is left alone.
+  if (launcher.isSome() && process.connected) process.disconnect()
   return 0
 }
 
@@ -164,25 +191,39 @@ const prints = (made: Either<Error, string>, hints: ReadonlyArray<string>, out: 
       return 0
     },
   )
-const serviceUnit = (kind: UnitKind, places: Places, out: Out): number =>
-  Try(() => realpathSync(String(process.argv[1])))
-    .toEither((e) => new Error(`the path of this program can't be found: ${because(e).message}`))
-    .fold(
-      (e) => fails(1, e.message),
-      (script) => {
-        const first = loadConfig(places).fold<ReadonlyArray<string>>(
-          () => ["this machine has not joined a hub yet, so join first: fleet-node join <hub-url> <token>"],
-          () => [],
-        )
-        const made = unitText(kind, { node: process.execPath, script, state: places.state })
-        return prints(made, first.concat(unitHints(kind, script, process.platform)), out)
-      },
-    )
+const serviceUnit = (kind: UnitKind, node: string, places: Places, out: Out): number => {
+  const launcher = launcherPath(places)
+  const first = List.of(
+    Option(existsSync(launcher) ? undefined : "the launcher is not there yet, so run this first: fleet-node install"),
+    loadConfig(places).fold(
+      () => Option("this machine has not joined a hub yet, so join first: fleet-node join <hub-url> <token>"),
+      () => None<string>(),
+    ),
+    Option(existsSync(node) ? undefined : "there is no Node at that path on this machine"),
+  )
+    .flatMap((hint) => hint.toArray())
+    .toArray()
+  const made = unitText(kind, { node, launcher, state: places.state })
+  return prints(made, first.concat(unitHints(kind, node, process.platform)), out)
+}
+const installThis = (places: Places, program: string, isCurrent: boolean, out: Out): number =>
+  install(places, program, isCurrent).fold(
+    (e) => fails(1, e.message),
+    (lines) => {
+      out(lines.join("\n"))
+      return 0
+    },
+  )
 /** Prints one file. It writes, installs and starts nothing. */
-const units = (kind: UnitKind | "helper" | "sudoers", isRoot: boolean, places: Places, out: Out): number => {
+const units = (
+  kind: UnitKind | "helper" | "sudoers",
+  { isRoot, node }: { readonly isRoot: boolean; readonly node: string },
+  places: Places,
+  out: Out,
+): number => {
   if (kind === "helper") return prints(Right(helperText()), HELPER_HINTS, out)
   if (kind === "sudoers") return prints(sudoersText(userInfo().username, isRoot), sudoersHints(isRoot), out)
-  return serviceUnit(kind, places, out)
+  return serviceUnit(kind, node, places, out)
 }
 
 export const nodeCommand = async (
@@ -190,6 +231,8 @@ export const nodeCommand = async (
   places: Places = placesIn(homedir()),
   /** The answer goes to stdout, and everything else to stderr. */
   out: Out = (text) => void process.stdout.write(`${text}\n`),
+  /** The file that runs. Its package is what `install` copies. */
+  program: string = String(process.argv[1]),
 ): Promise<number> => {
   const parsed = Try(() =>
     parseArgs({
@@ -201,6 +244,8 @@ export const nodeCommand = async (
         helper: { type: "boolean" },
         sudoers: { type: "boolean" },
         root: { type: "boolean" },
+        node: { type: "string" },
+        "set-current": { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
     }),
@@ -216,17 +261,25 @@ export const nodeCommand = async (
   const isStray =
     (command !== "join" && (rest.length > 0 || values.host !== undefined)) ||
     (command !== "units" && kinds.length > 0) ||
-    (values.root === true && values.sudoers !== true)
+    (values.root === true && values.sudoers !== true) ||
+    (values.node !== undefined && values.systemd !== true && values.launchd !== true) ||
+    (values["set-current"] === true && command !== "install")
   if (isStray) return fails(2, `that is no command of this program\n${USAGE}`)
   if (command === "join") return joinHub(places, rest, Option(values.host), out)
   if (command === "run") return inOwnFolders(places, () => run(places))
+  if (command === "install")
+    return inOwnFolders(places, () =>
+      Promise.resolve(installThis(places, program, values["set-current"] === true, out)),
+    )
   if (command === "status") return status(places, out)
   if (command === "units") {
+    const node = Option(values.node).getOrElse(() => nodePath(process.argv0, process.execPath))
+    if (!isAbsolute(node)) return fails(2, "--node needs the full path of Node")
     // Exactly one, however many kinds there come to be.
     const one = Option(kinds.length === 1 ? kinds.at(0) : undefined)
     return one.fold(
       () => fails(2, "units takes one of --systemd, --launchd, --helper and --sudoers"),
-      (kind) => units(kind, values.root === true, places, out),
+      (kind) => units(kind, { isRoot: values.root === true, node }, places, out),
     )
   }
   return fails(2, USAGE)

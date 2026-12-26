@@ -98,6 +98,7 @@ describe.each(CASES)("with a %s folder that is %s", (which, how) => {
   it.each([
     ["run", ["run"]],
     ["join", ["join", "HUB", TOKEN, "--host", "box-b"]],
+    ["install", ["install"]],
   ])("%s asks nobody, writes nothing, and says why in one line", async (_, argv) => {
     const { hub, p, why, was } = await broken()
     const { code, out, err } = await call(p, ...argv.map((a) => (a === "HUB" ? hub.url : a)))

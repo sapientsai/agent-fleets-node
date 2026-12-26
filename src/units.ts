@@ -1,19 +1,19 @@
 /**
- * `fleet-node units`: the text of a systemd unit or a launchd agent that keeps `fleet-node run` going. Pure: it runs nothing and
+ * `fleet-node units`: the text of a systemd unit or a launchd agent that keeps the launcher going, which keeps the program going. Pure: it runs nothing and
  * writes nothing. Saving the text and starting it are its owner's own steps.
  */
 import { dirname } from "node:path"
 
-import { Either, Left, Option, Right } from "functype"
+import { Either, Left, Right } from "functype"
 
 export type UnitKind = "launchd" | "systemd"
 export const SYSTEMD_UNIT = "fleet-node.service"
 export const LAUNCHD_LABEL = "io.github.sapientsai.fleet-node"
 
 export type UnitPaths = {
-  /** This Node and this program, by their full paths. A service has no `PATH` to find them with. */
+  /** Node and the launcher, by their full paths. A service has no `PATH` to find them with. */
   readonly node: string
-  readonly script: string
+  readonly launcher: string
   /** The node's state folder, where launchd puts what it prints. */
   readonly state: string
 }
@@ -42,17 +42,17 @@ const pathFor = (kind: UnitKind, node: string): string =>
 const quoted = (text: string): string => `"${text.replaceAll("%", "%%")}"`
 const quotedArg = (text: string): string => quoted(text).replaceAll("$", () => "$$")
 
-const systemdText = ({ node, script }: UnitPaths): string =>
+const systemdText = ({ node, launcher }: UnitPaths): string =>
   `# Made by \`fleet-node units\`. Make it again rather than edit it.
 [Unit]
 Description=fleet-node: ask the hub for work
 
 [Service]
 Environment=${quoted(`PATH=${pathFor("systemd", node)}`)}
-ExecStart=${quoted(node)} ${quotedArg(script)} run
+ExecStart=${quoted(node)} ${quotedArg(launcher)}
 Restart=always
 RestartSec=10
-# The node ends its own job, so it alone is told to stop.
+# The launcher tells the node to stop, and the node ends its own job. So the launcher alone is told.
 KillMode=mixed
 TimeoutStopSec=15
 
@@ -61,7 +61,7 @@ WantedBy=default.target`
 
 const xml = (text: string): string => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
 
-const launchdText = ({ node, script, state }: UnitPaths): string =>
+const launchdText = ({ node, launcher, state }: UnitPaths): string =>
   `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Made by "fleet-node units". Make it again rather than edit it. -->
@@ -72,8 +72,7 @@ const launchdText = ({ node, script, state }: UnitPaths): string =>
   <key>ProgramArguments</key>
   <array>
     <string>${xml(node)}</string>
-    <string>${xml(script)}</string>
-    <string>run</string>
+    <string>${xml(launcher)}</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -99,7 +98,7 @@ const launchdText = ({ node, script, state }: UnitPaths): string =>
 export const unitText = (kind: UnitKind, paths: UnitPaths): Either<Error, string> =>
   Either.sequence([
     runnable(kind, paths.node),
-    plain("the path of this program", paths.script),
+    plain("the path of the launcher", paths.launcher),
     ...(kind === "launchd" ? [plain("the path of the state folder", paths.state)] : []),
   ]).map(() => (kind === "systemd" ? systemdText(paths) : launchdText(paths)))
 
@@ -118,17 +117,19 @@ const SYSTEM: Readonly<Record<UnitKind, readonly [platform: string, name: string
   systemd: ["linux", "Linux"],
   launchd: ["darwin", "macOS"],
 }
+/** A folder that is named after one version of Node, or that lives no longer than a shell. An update of Node takes both away. */
+const PASSING = /[/](?:v?\d+\.\d+[^/]*|Cellar|fnm_multishells)[/]/
 /** What to do with the text, and what could stop it from working later. */
-export const unitHints = (kind: UnitKind, script: string, platform: string): ReadonlyArray<string> => {
+export const unitHints = (kind: UnitKind, node: string, platform: string): ReadonlyArray<string> => {
   const [needed, name] = SYSTEM[kind]
   return [
     ...STEPS[kind],
-    "it names this Node and this program by their full paths, so make it again after you update or move either",
-    ...Option(/[/](?:_npx|dlx)[/]/.exec(script))
-      .map(
-        () => "this program runs from a cache that can be emptied at any time; install it first, and make this again",
-      )
-      .toArray(),
+    "it names Node by its full path, so make it again when that path changes. An update of fleet-node changes nothing in it",
+    ...(PASSING.test(node)
+      ? [
+          "the path of Node belongs to one version of it, and may be gone after an update. Name one that stays: --node <path>",
+        ]
+      : []),
     ...(platform === needed
       ? []
       : [`this file is for ${name}, and this machine is not; make it on the machine that will run it`]),

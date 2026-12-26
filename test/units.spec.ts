@@ -1,14 +1,15 @@
 /** The file that keeps the node running. Every path here is made up. */
 import { spawnSync } from "node:child_process"
-import { chmodSync, mkdirSync, readdirSync, realpathSync, symlinkSync } from "node:fs"
+import { chmodSync, mkdirSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 
 import { describe, expect, it } from "vitest"
 
+import { placesIn } from "../src/files"
 import { unitHints, type UnitKind, unitText } from "../src/units"
 import { call, fakeHub, joined, NODE, places, put, tempHome } from "./fixture"
 
-const PLAIN = { node: "/opt/node/bin/node", script: "/opt/app/cli.js", state: "/srv/ada/state" }
+const PLAIN = { node: "/opt/node/bin/node", launcher: "/opt/app/launcher.mjs", state: "/srv/ada/state" }
 const text = (kind: UnitKind, more: Partial<typeof PLAIN> = {}): string =>
   unitText(kind, { ...PLAIN, ...more }).orThrow()
 const why = (kind: UnitKind, more: Partial<typeof PLAIN>): string =>
@@ -25,10 +26,10 @@ Description=fleet-node: ask the hub for work
 
 [Service]
 Environment="PATH=/opt/node/bin:/usr/local/bin:/usr/bin:/bin"
-ExecStart="/opt/node/bin/node" "/opt/app/cli.js" run
+ExecStart="/opt/node/bin/node" "/opt/app/launcher.mjs"
 Restart=always
 RestartSec=10
-# The node ends its own job, so it alone is told to stop.
+# The launcher tells the node to stop, and the node ends its own job. So the launcher alone is told.
 KillMode=mixed
 TimeoutStopSec=15
 
@@ -46,8 +47,7 @@ WantedBy=default.target`)
   <key>ProgramArguments</key>
   <array>
     <string>/opt/node/bin/node</string>
-    <string>/opt/app/cli.js</string>
-    <string>run</string>
+    <string>/opt/app/launcher.mjs</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -70,10 +70,10 @@ WantedBy=default.target`)
 </plist>`)
   })
   it("holds a space, a percent sign and a dollar as each kind wants them", () => {
-    const odd = { node: "/a b/50%/$x/node", script: "/c d/60%/$y/cli.js", state: "/e & <f>" }
+    const odd = { node: "/a b/50%/$x/node", launcher: "/c d/60%/$y/cli.js", state: "/e & <f>" }
     const unit = text("systemd", odd)
     // A dollar is doubled in an argument only.
-    expect(unit).toContain('\nExecStart="/a b/50%%/$x/node" "/c d/60%%/$$y/cli.js" run\n')
+    expect(unit).toContain('\nExecStart="/a b/50%%/$x/node" "/c d/60%%/$$y/cli.js"\n')
     expect(unit).toContain('\nEnvironment="PATH=/a b/50%%/$x:/usr/local/bin:/usr/bin:/bin"\n')
     const agent = text("launchd", odd)
     expect(agent).toContain("<string>/a b/50%/$x/node</string>\n    <string>/c d/60%/$y/cli.js</string>")
@@ -87,7 +87,7 @@ WantedBy=default.target`)
     ["a control character of the upper set", "\u0085"],
   ])("can't be made with %s in a path, and never repeats it", (_, bad) => {
     for (const kind of ["systemd", "launchd"] as const)
-      for (const key of ["node", "script"] as const) {
+      for (const key of ["node", "launcher"] as const) {
         const said = why(kind, { [key]: `/a${bad}b/x` })
         expect(said).toMatch(/has a quote, a backslash or a control character/)
         expect(said).not.toContain(bad)
@@ -97,20 +97,20 @@ WantedBy=default.target`)
   it("can't be made with a colon in the folder of Node, nor for systemd with a single quote in its path", () => {
     for (const kind of ["systemd", "launchd"] as const) {
       expect(why(kind, { node: "/a:b/node" })).toMatch(/colon/)
-      expect(why(kind, { script: "/a:b/cli.js" })).toBe("it was printed")
-      expect(why(kind, { script: "/a'b/cli.js" })).toBe("it was printed")
+      expect(why(kind, { launcher: "/a:b/cli.js" })).toBe("it was printed")
+      expect(why(kind, { launcher: "/a'b/cli.js" })).toBe("it was printed")
     }
     expect(why("systemd", { node: "/a'b/node" })).toMatch(/single quote/)
     expect(why("launchd", { node: "/a'b/node" })).toBe("it was printed")
   })
   it.runIf(process.platform === "darwin")("is read by macOS as it was meant (needs plutil, so macOS only)", () => {
-    const paths = { node: "/a b/50%/$x/node", script: "/c'd/&<e>/cli.js", state: "/f g" }
+    const paths = { node: "/a b/50%/$x/node", launcher: "/c'd/&<e>/cli.js", state: "/f g" }
     const file = join(tempHome(), "a.plist")
     put(file, `${text("launchd", paths)}\n`)
     const read = spawnSync("plutil", ["-convert", "json", "-o", "-", file], { encoding: "utf8" })
     expect(JSON.parse(read.stdout)).toEqual({
       Label: "io.github.sapientsai.fleet-node",
-      ProgramArguments: [paths.node, paths.script, "run"],
+      ProgramArguments: [paths.node, paths.launcher],
       EnvironmentVariables: { PATH: "/a b/50%/$x:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" },
       ...{ RunAtLoad: true, KeepAlive: true, ThrottleInterval: 10, ProcessType: "Background" },
       ...{ StandardOutPath: "/f g/run.log", StandardErrorPath: "/f g/run.log" },
@@ -137,24 +137,39 @@ WantedBy=default.target`)
 })
 
 describe("the hints", () => {
-  const hints = (kind: UnitKind, script: string, platform: string) => unitHints(kind, script, platform).join("\n")
+  const hints = (kind: UnitKind, node: string, platform: string) => unitHints(kind, node, platform).join("\n")
   it("say where to save it and how to start it", () => {
-    const linux = hints("systemd", PLAIN.script, "linux")
+    const linux = hints("systemd", PLAIN.node, "linux")
     expect(linux).toContain("~/.config/systemd/user/fleet-node.service")
     expect(linux).toContain("systemctl --user daemon-reload && systemctl --user enable --now fleet-node.service")
     expect(linux).toContain("loginctl enable-linger")
-    const mac = hints("launchd", PLAIN.script, "darwin")
+    const mac = hints("launchd", PLAIN.node, "darwin")
     expect(mac).toContain(
       "launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fleet-node.plist",
     )
     expect(mac).toContain("automatic login")
-    expect(linux + mac).not.toMatch(/cache|this machine is not/)
+    expect(linux + mac).not.toMatch(/belongs to one version|this machine is not/)
   })
-  it("warn of a cache, and of the wrong kind of machine", () => {
-    for (const dir of ["/x/_npx/12/", "/x/dlx/12/"])
-      expect(hints("systemd", `${dir}cli.js`, "linux")).toContain("a cache that can be emptied")
-    expect(hints("launchd", PLAIN.script, "linux")).toContain("this file is for macOS")
-    expect(hints("systemd", PLAIN.script, "darwin")).toContain("this file is for Linux")
+  it("warn of a Node that an update takes away", () => {
+    const passing = [
+      "/opt/homebrew/Cellar/node/24.20.0/bin/node",
+      "/srv/ada/.nvm/versions/node/v24.20.0/bin/node",
+      "/srv/ada/.local/share/fnm/node-versions/v24.20.0/installation/bin/node",
+      "/run/user/1000/fnm_multishells/12_34/bin/node",
+      "/srv/ada/.volta/tools/image/node/24.20.0/bin/node",
+    ]
+    const staying = [
+      "/usr/bin/node",
+      "/opt/homebrew/bin/node",
+      "/opt/homebrew/opt/node@24/bin/node",
+      "/opt/node24/bin/node",
+    ]
+    const warned = (node: string) => hints("systemd", node, "linux").includes("belongs to one version")
+    expect([passing.filter((n) => !warned(n)), staying.filter(warned)]).toEqual([[], []])
+  })
+  it("warn of the wrong kind of machine", () => {
+    expect(hints("launchd", PLAIN.node, "linux")).toContain("this file is for macOS")
+    expect(hints("systemd", PLAIN.node, "darwin")).toContain("this file is for Linux")
   })
 })
 
@@ -169,23 +184,21 @@ describe("fleet-node units", () => {
       const run = spawnSync(NODE, ["--import", "tsx", "src/cli.ts", "units", flag], {
         ...{ encoding: "utf8", env: { ...process.env, HOME: home } },
       })
-      const state = join(home, ".local", "state", "fleet-node")
-      expect(run).toMatchObject({
-        ...{ status: 0, stdout: `${text(kind, { node: NODE, script: realpathSync("src/cli.ts"), state })}\n` },
-      })
-      expect(run.stderr).toContain("join first")
+      const [state, launcher] = [placesIn(home).state, join(placesIn(home).code, "launcher.mjs")]
+      expect(run).toMatchObject({ status: 0, stdout: `${text(kind, { node: NODE, launcher, state })}\n` })
+      expect(run.stderr).toMatch(/run this first: fleet-node install[^]*join first/)
     }
     expect(readdirSync(home)).toEqual([])
     expect(readdirSync(".")).toEqual(cwd)
   }, 20_000)
-  it("names the program itself, and not the link that it was called by", () => {
-    const home = tempHome()
-    // Beside the source, so that what it asks for is found.
-    const link = join(home, "fleet-node.ts")
-    symlinkSync(realpathSync("src/cli.ts"), link)
-    const run = spawnSync(NODE, ["--import", "tsx", link, "units", "--systemd"], { encoding: "utf8" })
-    expect(run.stdout).toContain(`"${realpathSync("src/cli.ts")}" run`)
-  }, 20_000)
+  it("takes the Node that it is given, by its full path only", async () => {
+    const p = places()
+    const given = await call(p, "units", "--systemd", "--node", "/opt/other/node")
+    expect([given.code, given.out]).toEqual([0, expect.stringContaining('\nExecStart="/opt/other/node" "')])
+    expect(given.err).toContain("there is no Node at that path")
+    expect((await call(p, "units", "--systemd", "--node", NODE)).err).not.toContain("there is no Node")
+    expect(await call(p, "units", "--systemd", "--node", "bin/node")).toMatchObject({ code: 2, out: "" })
+  })
   it("says to join first only when this machine has not", async () => {
     const [hub, p] = [await fakeHub(), places()]
     expect((await call(p, "units", "--systemd")).err).toContain("join first")
@@ -198,6 +211,9 @@ describe("fleet-node units", () => {
     ["both kinds", ["units", "--systemd", "--launchd"]],
     ["a name", ["units", "--systemd", "--host", "box-a"]],
     ["a word more", ["units", "--systemd", "now"]],
+    ["a Node for the helper", ["units", "--helper", "--node", "/usr/bin/node"]],
+    ["a Node for another command", ["install", "--node", "/usr/bin/node"]],
+    ["a word of another command", ["units", "--systemd", "--set-current"]],
     ["a kind for another command", ["run", "--systemd"]],
     ["a kind for a join", ["join", "https://hub.example", "7a".repeat(32), "--launchd"]],
   ])("gives 2 for %s, and prints nothing", async (_, argv) => {

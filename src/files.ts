@@ -93,16 +93,19 @@ export const settleDir = (dir: string): void => {
     closeSync(fd)
   }
 }
-/** Swapped in whole, and on the disk before that, so neither a reader nor a crash meets half of it. */
-/** `isKept` is false for what nobody needs after a crash: a sync every 10 seconds wears out a flash card. */
-export const replaceOwn = (path: string, value: unknown, isKept = true): Either<Error, void> =>
+const textOf = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`
+/**
+ * Swapped in whole, and on the disk before that, so neither a reader nor a crash meets half of it. `isKept` is false for what nobody
+ * needs after a crash: a sync every 10 seconds wears out a flash card.
+ */
+export const replaceText = (path: string, text: string, isKept = true): Either<Error, void> =>
   Try(() => {
     makeOwnDir(dirname(path))
     const draft = `${path}.${process.pid}.tmp`
     // One left by a crash could have other rights, and writing over it would keep them.
     rmSync(draft, { force: true })
     try {
-      writeFileSync(draft, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx", flush: isKept })
+      writeFileSync(draft, text, { mode: 0o600, flag: "wx", flush: isKept })
       renameSync(draft, path)
       if (isKept) settleDir(dirname(path))
     } catch (e) {
@@ -110,11 +113,13 @@ export const replaceOwn = (path: string, value: unknown, isKept = true): Either<
       throw e
     }
   }).toEither(because)
+export const replaceOwn = (path: string, value: unknown, isKept = true): Either<Error, void> =>
+  replaceText(path, textOf(value), isKept)
 /** False when something of that name is there, which is then left as it is. */
 export const createOwn = (path: string, value: unknown): Either<Error, boolean> =>
   Try(() => {
     makeOwnDir(dirname(path))
-    writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx" })
+    writeFileSync(path, textOf(value), { mode: 0o600, flag: "wx", flush: true })
     return true
   }).fold<Either<Error, boolean>>(
     (e) => (codeOf(e) === "EEXIST" ? Right(false) : Left(because(e))),

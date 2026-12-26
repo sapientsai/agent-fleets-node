@@ -72,6 +72,8 @@ export type NodeOptions = {
   readonly read: (host: string) => Promise<HostReading>
   readonly now?: () => number
   readonly stop?: AbortSignal
+  /** The number of the launcher that started this program, if one did. */
+  readonly launcher?: Option<number>
   /** Given only by tests, and so are the limits. */
   readonly tools?: RootTools
   readonly limits?: Partial<Limits>
@@ -119,6 +121,7 @@ export const openNode = ({
   read,
   now = Date.now,
   stop,
+  launcher = None(),
   tools = ROOT_TOOLS,
   limits: given,
 }: NodeOptions): FleetNode => {
@@ -449,7 +452,7 @@ export const openNode = ({
     if (lastWhy.getAndSet(why).orNull() !== why.orNull()) log.info(why.getOrElse(() => "the hub answers"))
   }
   const exchange = async ({ hub, host, credential }: NodeConfig, reading: Option<HostReading>): Promise<void> => {
-    const { body, sent } = bodyFrom(reading, outbox.get().toArray(), aboutNode(places, helperVersion(tools), None()))
+    const { body, sent } = bodyFrom(reading, outbox.get().toArray(), aboutNode(places, helperVersion(tools), launcher))
     const said = await ask({ hub, path: "v1/sync", body, credential: Option(credential), stop })
     const answer: Either<Error, SyncAnswer> = said.flatMap((v) =>
       syncAnswerIn(v).mapLeft((e) => new Error(`the hub's answer is no good: ${e.message}`)),

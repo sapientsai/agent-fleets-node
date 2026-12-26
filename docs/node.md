@@ -35,7 +35,20 @@ With each request the node sends its last reading of the hardware, the results t
 
 ## Keep it running
 
-`fleet-node units` prints one file, for systemd or for launchd, and says on stderr where to save it. It installs and starts nothing.
+First put the program where nothing else will move or empty it:
+
+```bash
+npx fleet-node@<version> install
+```
+
+- **It copies that version to `~/.local/lib/fleet-node/versions/`,** and beside it a **launcher**: a small program that starts the version that
+  is named in `~/.local/state/fleet-node/update.json`. It starts and stops nothing.
+- **The first version that you install is the one that runs.** A later `install` changes no more than the files, and says which version still runs.
+- **To change to another version by hand,** also to a lower one: stop the service, run `npx fleet-node@<version> install --set-current`, and
+  start the service. The same command mends an `update.json` that can't be used.
+- **When it says that the launcher was an old one,** restart the service. Nothing that comes from the hub can replace the launcher.
+
+Then `fleet-node units` prints one file, for systemd or for launchd, and says on stderr where to save it. It installs and starts nothing.
 
 On Linux, once this machine has joined:
 
@@ -53,12 +66,14 @@ fleet-node units --launchd > ~/Library/LaunchAgents/io.github.sapientsai.fleet-n
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fleet-node.plist
 ```
 
-- **Make it again after you update or move Node or `fleet-node`.** The file names both by their full paths. A package manager that puts
-  each version of Node in its own folder, as Homebrew does, takes that path away with an update.
+- **The file names Node by its full path.** A package manager that puts each version of Node in its own folder, as Homebrew does, takes that
+  path away with an update. Name one that stays, such as `--node /opt/homebrew/bin/node`. An update of `fleet-node` changes nothing in the file.
 - **On Linux with nobody logged in,** it runs only after `loginctl enable-linger`.
 - **`PATH` is fixed in the file:** the folder of Node, then `/usr/local/bin`, `/usr/bin` and `/bin`. On macOS `/opt/homebrew/bin` comes
   after Node's. A job gets this `PATH`, and not the one of your shell.
-- **It is started again after 10 seconds** when it stops, also when it stops because this machine has not joined.
+- **The launcher starts it again when it ends,** also when it ends because this machine has not joined: after 1 second, then 2, then 4, up to 60.
+  Once it was up for 60 seconds, that begins at 1 again. The system starts the launcher again after 10 seconds.
+- **They end together.** The launcher passes a stop on, and waits until the program has ended its job. A program whose launcher is gone stops too.
 
 ### On macOS
 
@@ -199,7 +214,8 @@ ada ALL=(root) NOPASSWD: /usr/local/libexec/fleet-node-helper run-root
 | `~/.local/state/fleet-node/status.json`    | How the last request went                                                    |
 | `~/.local/state/fleet-node/os-update.json` | There while a system update runs                                             |
 | `~/.local/state/fleet-node/update.json`    | Which version of `fleet-node` runs, and which one is on its way              |
-| `~/.local/lib/fleet-node/`                 | The program itself, with a folder for each version. Not in use yet           |
+| `~/.local/lib/fleet-node/launcher.mjs`     | The launcher, which the system starts                                        |
+| `~/.local/lib/fleet-node/versions/`        | A folder for each version of the program                                     |
 | `~/.local/state/fleet-node/run.log`        | On macOS, what the node printed when launchd runs it                         |
 
 - **Nobody else may be able to change these folders.** `~/.config/fleet-node`, `~/.local/state/fleet-node` and its `claims/`, and
