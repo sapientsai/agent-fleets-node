@@ -1,16 +1,17 @@
 /** What is published: which files, what they ask for, and that they work with nothing else there. */
-import { spawnSync } from "node:child_process"
-import { readdirSync, readFileSync } from "node:fs"
+import { spawn, spawnSync } from "node:child_process"
+import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { isBuiltin } from "node:module"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
 import ts from "typescript"
-import { beforeAll, describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it, vi } from "vitest"
 
 import { batchBytes } from "../src/contract"
+import { placesIn } from "../src/files"
 import { batches } from "../src/fixtures"
-import { tempHome } from "./fixture"
+import { fakeHub, joined, tempHome } from "./fixture"
 
 const BUNDLED = ["fleet-collector", "functype", "functype-log"]
 type Package = Readonly<Record<"name" | "version" | "license", string>> & {
@@ -95,10 +96,14 @@ describe("what is built", () => {
     spawnSync(process.execPath, args, {
       cwd: home,
       encoding: "utf8",
-      env: { HOME: home, PATH: process.env.PATH },
+      env: { HOME: tempHome(), PATH: process.env.PATH },
     })
   beforeAll(() => {
-    const run = spawnSync("node_modules/.bin/tsdown", ["--out-dir", dist], { encoding: "utf8" })
+    const run = spawnSync("node_modules/.bin/tsdown", ["--out-dir", dist], {
+      encoding: "utf8",
+      // As `pnpm run build` does it, so that this is what would be published.
+      env: { ...process.env, NODE_ENV: "production" },
+    })
     expect([run.status, run.stderr]).toEqual([0, expect.any(String)])
     spawnSync("cp", ["package.json", dirname(dist)])
   }, 120_000)
@@ -117,6 +122,29 @@ describe("what is built", () => {
     for (const name of readdirSync(dist))
       expect([process.cwd(), homedir()].filter((path) => built(name).includes(path))).toEqual([])
   })
+  it("has a contract and fixtures that read no file, not even their own package.json", () => {
+    // The build leaves some imports that take nothing, such as `import "node:fs"`. They do nothing.
+    const uses = (name: string) => [...built(name).matchAll(/\bfrom ?"([^"]+)"/g)].map((m) => m[1]!).toSorted()
+    expect([uses("contract.js"), uses("fixtures.js")]).toEqual([["node:buffer", "node:crypto"], []])
+    for (const name of readdirSync(dist)) expect([name, built(name).includes("import.meta")]).toEqual([name, false])
+  })
+  it("sends a reading with the collector's own version, and not this package's", async () => {
+    const hub = await fakeHub()
+    joined(placesIn(home), hub.url)
+    // This package's version is made another, or the two could be the same by chance.
+    const path = join(dirname(dist), "package.json")
+    writeFileSync(path, readFileSync(path, "utf8").replace(`"version": "${pkg.version}"`, `"version": "99.0.0"`))
+    const child = spawn(process.execPath, [join(dist, "cli.js"), "run"], { cwd: home, env: { HOME: home } })
+    const over = new Promise((done) => child.once("exit", done))
+    try {
+      await vi.waitFor(() => expect(hub.seen).not.toEqual([]), 15_000)
+    } finally {
+      child.kill("SIGTERM")
+    }
+    expect(await over).toBe(0)
+    const { version } = JSON.parse(readFileSync("node_modules/fleet-collector/package.json", "utf8")) as Package
+    expect(hub.seen[0]!.body.reading).toMatchObject({ collector: { name: "agent-fleets-collector", version } })
+  }, 30_000)
   it("runs with no other package there", () => {
     expect(node(join(dist, "cli.js"), "--help")).toMatchObject({
       ...{ status: 0, stderr: "", stdout: expect.stringContaining("fleet-node join") },
