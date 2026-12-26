@@ -1,0 +1,53 @@
+name: Publish to npm
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write # npm trusted publishing, so there is no token to keep
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+      # An exact version: npm comes with Node, and some versions of npm can't publish this way.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          registry-url: "https://registry.npmjs.org"
+      # A version on npm can't be taken back, so a wrong tag stops here.
+      - name: Check that the tag is the version in package.json
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          [ "$GITHUB_REF_NAME" = "$version" ] || { echo "the tag is $GITHUB_REF_NAME, but package.json says $version"; exit 1; }
+      - run: pnpm install --frozen-lockfile
+      # Checks without fixing, so what is published is what was tagged.
+      - run: pnpm run ci
+      - run: npm pack --dry-run
+      # A version with a dash, such as 1.2.3-next.0, must not become the one that everybody gets.
+      - name: Choose the npm tag
+        id: npm
+        run: |
+          case "$GITHUB_REF_NAME" in
+            *-*) echo "tag=next" ;;
+            *) echo "tag=latest" ;;
+          esac >> "$GITHUB_OUTPUT"
+      - run: npm publish --provenance --access public --tag "${{ steps.npm.outputs.tag }}"
+      # npm lists a version before its file is there, so a publish that went well is no proof.
+      # It can take more than 5 minutes.
+      - name: Check that the published file can be downloaded
+        run: |
+          url="https://registry.npmjs.org/fleet-node/-/fleet-node-${GITHUB_REF_NAME#v}.tgz"
+          for i in $(seq 80); do curl -fsIL "$url" > /dev/null && exit 0; sleep 15; done
+          echo "not there after 20 minutes: $url"; exit 1
+      - uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          prerelease: ${{ steps.npm.outputs.tag == 'next' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

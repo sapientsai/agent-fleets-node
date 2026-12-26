@@ -1,0 +1,90 @@
+{
+  "name": "fleet-node",
+  "version": "0.1.0",
+  "description": "A small program for each machine: it asks a hub for work every 10 seconds, sends how busy the machine is, and does only what a file on the machine allows.",
+  "keywords": [
+    "agent",
+    "cli",
+    "fleet",
+    "jobs",
+    "linux",
+    "macos",
+    "orders",
+    "passkey",
+    "remote",
+    "telemetry"
+  ],
+  "homepage": "https://github.com/sapientsai/agent-fleets-node#readme",
+  "bugs": {
+    "url": "https://github.com/sapientsai/agent-fleets-node/issues"
+  },
+  "license": "MIT",
+  "author": "Jordan Burke",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sapientsai/agent-fleets-node.git"
+  },
+  "bin": {
+    "fleet-node": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "exports": {
+    "./contract": {
+      "types": "./dist/contract.d.ts",
+      "import": "./dist/contract.js",
+      "default": "./dist/contract.js"
+    },
+    "./fixtures": {
+      "types": "./dist/fixtures.d.ts",
+      "import": "./dist/fixtures.js",
+      "default": "./dist/fixtures.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "validate": "ts-builds validate",
+    "ci": "ts-builds ci",
+    "format": "ts-builds format",
+    "format:check": "ts-builds format:check",
+    "lint": "ts-builds lint",
+    "lint:check": "ts-builds lint:check",
+    "typecheck": "ts-builds typecheck",
+    "test": "ts-builds test",
+    "test:watch": "ts-builds test:watch",
+    "test:coverage": "ts-builds test:coverage",
+    "build": "ts-builds build",
+    "dev": "ts-builds dev",
+    "prepublishOnly": "pnpm run ci"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@typescript/native": "npm:typescript@7.1.2",
+    "fast-check": "^5.0.1",
+    "fleet-collector": "0.1.0",
+    "functype": "2.6.0",
+    "functype-log": "2.6.0",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "ts-builds": "^5.1.1",
+    "tsdown": "^0.23.7",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3"
+  },
+  "peerDependencies": {
+    "functype": "^2.6.0"
+  },
+  "peerDependenciesMeta": {
+    "functype": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "packageManager": "pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0"
+}

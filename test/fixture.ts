@@ -1,0 +1,173 @@
+/** A made-up hub on loopback, and a node's folders, for the tests of `src`. */
+import { randomUUID } from "node:crypto"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import type { AddressInfo } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import type { HostReading } from "fleet-collector"
+import { afterAll, vi } from "vitest"
+
+import { nodeCommand } from "../src/command"
+import { saveConfig } from "../src/config"
+import type { Order, OrderResult } from "../src/contract"
+import { type Places, placesIn } from "../src/files"
+import type { RootTools } from "../src/root"
+
+const undo: Array<() => void> = []
+afterAll(() => undo.splice(0).forEach((f) => f()))
+
+export const CREDENTIAL = "c4".repeat(32)
+export const TOKEN = "7a".repeat(32)
+export const HOST_NAME = "box-a"
+export const NODE = process.execPath
+
+export const tempHome = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-node-test-"))
+  undo.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
+  return dir
+}
+export const places = (): Places => placesIn(tempHome())
+export const put = (path: string, text: string, mode = 0o600): void => writeFileSync(path, text, { mode })
+type JobFile = { readonly command: ReadonlyArray<string>; readonly cwd: string; readonly timeoutSec: number }
+/** A job that runs this script with Node. */
+export const script = (code: string, timeoutSec = 20): JobFile => ({
+  command: [NODE, "-e", code],
+  cwd: "/",
+  timeoutSec,
+})
+export const writePolicy = (p: Places, jobs: Readonly<Record<string, JobFile>> = {}, word = "allow"): void => {
+  mkdirSync(p.config, { recursive: true, mode: 0o700 })
+  const actions = { "refresh-reading": word, "run-job": word }
+  put(join(p.config, "policy.json"), JSON.stringify({ policyVersion: 1, actions, jobs }))
+}
+export const auditOf = (p: Places): ReadonlyArray<Readonly<Record<string, unknown>>> =>
+  readFileSync(join(p.state, "audit.jsonl"), "utf8")
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => JSON.parse(l) as Readonly<Record<string, unknown>>)
+export const events = (p: Places): ReadonlyArray<unknown> => auditOf(p).map((l) => l.event)
+
+const HOUR = 60 * 60_000
+const base = (more: object) => {
+  const at = Date.now()
+  return { ...{ actionVersion: 1, id: randomUUID(), target: HOST_NAME, issuedAt: at, expiresAt: at + HOUR }, ...more }
+}
+export const refresh = (more: object = {}): Order => base({ action: "refresh-reading", args: {}, ...more }) as Order
+export const jobOrder = (job: string, more: object = {}): Order =>
+  base({ action: "run-job", args: { job }, ...more }) as Order
+
+const APPROVAL = { batch: "5d1f0a52-6c1e-4d3a-9f27-000000000001", at: 1, passkey: "made-up-key" }
+/** An order that a person approved. */
+export const high = (action: string, more: object = {}): Order =>
+  base({ action, args: {}, approval: APPROVAL, ...more }) as Order
+export const command = (text: string, more: object = {}): Order => high("run-command", { args: { text }, ...more })
+export const rootCommand = (text: string, more: object = {}): Order =>
+  high("run-command-root", { args: { text }, ...more })
+export const approveAll = (p: Places, jobs: Readonly<Record<string, JobFile>> = {}, word = "approve"): void => {
+  mkdirSync(p.config, { recursive: true, mode: 0o700 })
+  const lows = { "refresh-reading": "allow", "run-job": "allow" }
+  const highs = Object.fromEntries(["os-update", "reboot", "run-command", "run-command-root"].map((a) => [a, word]))
+  put(join(p.config, "policy.json"), JSON.stringify({ policyVersion: 1, actions: { ...lows, ...highs }, jobs }))
+}
+export const program = (path: string, text: string): void => {
+  put(path, `#!/bin/sh\n${text}\n`)
+  chmodSync(path, 0o755)
+}
+export const textOf = (path: string): string => (existsSync(path) ? readFileSync(path, "utf8") : "")
+/**
+ * A `sudo` and a helper of our own, that this very user owns. This `sudo` makes nobody root: it writes down what it was asked, and
+ * runs the helper as it is. No test ever calls the real ones.
+ */
+export const fakeRoot = (helper = "exit 0") => {
+  const dir = tempHome()
+  const at = (name: string): string => join(dir, name)
+  mkdirSync(at("libexec"), { mode: 0o755 })
+  const calls = at("calls")
+  program(
+    at("sudo"),
+    `echo "$*" >>'${calls}'\nshift\nif [ "$1" = -l ]; then [ ! -e '${at("no")}' ]; exit; fi\nexec "$@"`,
+  )
+  program(at("libexec/helper"), helper)
+  program(at("systemctl"), `cat '${at("unit")}' 2>/dev/null || echo inactive`)
+  put(at("apt-get"), "")
+  const tools: RootTools = {
+    ...{ sudo: at("sudo"), helper: at("libexec/helper"), owner: process.getuid!(), systemctl: at("systemctl") },
+    ...{ systemd: dir, apt: at("apt-get") },
+  }
+  /** The verbs that ran, and not those that were only asked about. */
+  const ran = (): ReadonlyArray<string> =>
+    textOf(calls)
+      .split("\n")
+      .filter((l) => l !== "" && !l.includes(" -l "))
+      .map((l) => l.split(" ").slice(2).join(" "))
+  return { dir, at, tools, ran, calls: () => textOf(calls) }
+}
+
+export const reading = (host: string): HostReading => ({
+  ...{ hostReadingVersion: 1, host, at: Date.now(), guest: false },
+  collector: { name: "made-up", version: "1.0.0", platform: "linux" },
+  ...{ cpu: null, ram: { usedBytes: 1, totalBytes: 2 }, disk: null, gpu: null },
+  missing: { cpu: "not read", disk: "not read", gpu: "not read" },
+})
+
+type Seen = {
+  readonly path: string
+  readonly auth: string | undefined
+  readonly body: { readonly reading: unknown; readonly results: ReadonlyArray<OrderResult> }
+}
+export type FakeHub = {
+  readonly url: string
+  readonly seen: Array<Seen>
+  /** What waits. Each is sent until its result comes, as the real one does. */
+  readonly orders: Array<unknown>
+  readonly results: Array<OrderResult>
+  /** Answers in place of the hub, while it is set. */
+  answer: ((req: IncomingMessage, res: ServerResponse) => void) | null
+  readonly close: () => void
+}
+export const fakeHub = async (): Promise<FakeHub> => {
+  const server = createServer((req, res) => {
+    const parts: Array<Buffer> = []
+    req.on("data", (b: Buffer) => parts.push(b))
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(parts).toString("utf8")) as Seen["body"]
+      hub.seen.push({ path: req.url ?? "", auth: req.headers.authorization, body })
+      if (hub.answer !== null) return hub.answer(req, res)
+      if (req.url === "/v1/join") return res.end(JSON.stringify({ credential: CREDENTIAL }))
+      hub.results.push(...body.results)
+      const waiting = hub.orders.filter((o) => !hub.results.some((r) => r.id === (o as { id?: unknown } | null)?.id))
+      return res.end(JSON.stringify({ reading: body.reading === null ? "none" : "kept", orders: waiting }))
+    })
+  })
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done))
+  const close = (): void => {
+    server.closeAllConnections()
+    server.close()
+  }
+  undo.push(close)
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
+  const hub: FakeHub = { url, seen: [], orders: [], results: [], answer: null, close }
+  return hub
+}
+export const joined = (p: Places, hub: string): Places => {
+  saveConfig(p, { hub, host: HOST_NAME, credential: CREDENTIAL }).orThrow()
+  return p
+}
+
+/** `fleet-node` with these words, and what it said on stdout and on stderr. */
+export const call = async (p: Places, ...argv: ReadonlyArray<string>) => {
+  const said: Array<string> = []
+  const noted: Array<unknown> = []
+  const spy = vi.spyOn(process.stderr, "write").mockImplementation((t) => noted.push(t) > 0)
+  const spies = (["log", "error", "warn", "info"] as const).map((k) =>
+    vi.spyOn(console, k).mockImplementation((...t) => void noted.push(...t)),
+  )
+  try {
+    const code = await nodeCommand(argv, p, (t) => said.push(t))
+    return { code, out: said.join("\n"), err: noted.join("\n") }
+  } finally {
+    ;[spy, ...spies].forEach((s) => s.mockRestore())
+  }
+}

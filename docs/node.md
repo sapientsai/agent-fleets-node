@@ -1,0 +1,204 @@
+# The node: `fleet-node`
+
+A small program for each machine. Every 10 seconds it asks a hub whether there is something to do, and sends along how busy the
+machine is. The hub is a program of your own that speaks `fleet-node/contract`: see [the README](../README.md).
+
+- **Nothing calls the machine.** The node opens no port and needs no SSH key. Every exchange is a request that it makes itself.
+- **At first it allows nothing.** What a hub may ask is in a file on the machine, and no order can change that file.
+- **Whoever owns the hub can do all that this file allows.** So allow only what you would let that hub's owner do.
+- **Four actions need a person's approval as well:** a system update, a restart, and a command as you or as root. All four are off until
+  you turn them on. Without them, no command ever comes from the hub: it can name a job, and the command is in the file.
+
+## Join a hub
+
+The hub makes a token for this one machine: 64 hex digits, good once. Then, on the machine:
+
+```bash
+fleet-node join https://hub.example <token> --host box-a
+fleet-node run      # until ctrl-c
+fleet-node status   # what it may do, and how its last request went
+```
+
+- **`--host` is the name that the hub made the token for.** Left out, it is the machine's own name, in small letters.
+- **The address starts with `https://`.** Only a hub on this same machine may use `http://`.
+- **To join again,** use a new token. The policy that is there stays as it is, and a node that runs needs no restart.
+- **Exit code:** 0 when it went well, 1 when this machine has not joined or could not, 2 for a wrong command.
+- **The token is on the command line,** so it can stay in your shell's history. By then it has been used.
+
+## Keep it running
+
+`fleet-node units` prints one file, for systemd or for launchd, and says on stderr where to save it. It installs and starts nothing.
+
+On Linux, once this machine has joined:
+
+```bash
+mkdir -p ~/.config/systemd/user
+fleet-node units --systemd > ~/.config/systemd/user/fleet-node.service
+systemctl --user daemon-reload && systemctl --user enable --now fleet-node.service
+```
+
+On macOS, once this machine has joined:
+
+```bash
+mkdir -p ~/Library/LaunchAgents
+fleet-node units --launchd > ~/Library/LaunchAgents/io.github.sapientsai.fleet-node.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fleet-node.plist
+```
+
+- **Make it again after you update or move Node or `fleet-node`.** The file names both by their full paths. A package manager that puts
+  each version of Node in its own folder, as Homebrew does, takes that path away with an update.
+- **On Linux with nobody logged in,** it runs only after `loginctl enable-linger`.
+- **`PATH` is fixed in the file:** the folder of Node, then `/usr/local/bin`, `/usr/bin` and `/bin`. On macOS `/opt/homebrew/bin` comes
+  after Node's. A job gets this `PATH`, and not the one of your shell.
+- **It is started again after 10 seconds** when it stops, also when it stops because this machine has not joined.
+
+### On macOS
+
+- **It is an agent, so it runs only while you are logged in.** A Mac with no screen needs automatic login.
+- **What it prints goes to `~/.local/state/fleet-node/run.log`.** Nothing cuts that file short, so it grows. It gets a line when
+  something changes, and not one for each request.
+- **To stop it,** run `launchctl bootout gui/$(id -u)/io.github.sapientsai.fleet-node`.
+- **What the node syncs is on the drive.** For a sync on macOS, Node asks the drive to empty its own cache too. Only a disk that can't do
+  that gets a weaker one.
+
+## What it may do: `policy.json`
+
+`~/.config/fleet-node/policy.json`. It is read again for each order, so a change counts at once.
+
+```json
+{
+  "policyVersion": 1,
+  "actions": { "refresh-reading": "allow", "run-job": "allow" },
+  "jobs": {
+    "nightly-tests": {
+      "command": ["/usr/bin/make", "test"],
+      "cwd": "/srv/widgets",
+      "timeoutSec": 900
+    }
+  }
+}
+```
+
+- **`refresh-reading`** takes a reading of the hardware now, and sends it at once.
+- **`run-job`** runs one of the `jobs`, by its name.
+- **Only the word `allow` allows.** Any other word, or none, denies that action. (Four more actions have a word of their own, below.) A key that isn't known, or a job that isn't
+  right, denies everything, and `fleet-node status` says why.
+- **`command`** is the full path of a program and then its arguments, each as it is. There is no shell, so `*`, `$HOME` and `|` mean
+  nothing special.
+- **`cwd`** is a full path, and **`timeoutSec`** is 1 to 3600.
+- **No other user may own or change the file,** or everything is denied. `chmod 600` puts that right.
+
+## The four actions that a person approves
+
+An order for one of these is good only with the mark of an approval, which the hub adds after a passkey was tapped for it. In
+`policy.json` their word is `approve`, and not `allow`. With `allow` on one of them, the whole file is no good.
+
+```json
+"actions": { "os-update": "approve", "reboot": "approve", "run-command": "approve", "run-command-root": "deny" }
+```
+
+| Action             | What it does                                                  | What it needs             |
+| ------------------ | ------------------------------------------------------------- | ------------------------- |
+| `run-command`      | Runs a text in `/bin/sh` as your user, for 10 minutes at most | Only the policy           |
+| `os-update`        | `apt-get update` and `apt-get upgrade`. It never restarts     | The helper, and two lines |
+| `reboot`           | Restarts the machine, one minute later                        | The helper, and two lines |
+| `run-command-root` | Runs a text in `/bin/sh` as root, for 10 minutes at most      | The helper, and a third   |
+
+### What the tap protects, and what it doesn't
+
+- **It stops a stolen shell, a script or an agent on the hub** from giving such an order with no person there. It does not stop somebody
+  who fully owns the hub: they can change the hub's program, and this node trusts the mark that it adds.
+- **It guards orders from the hub, and not this machine's own user.** Once the two sudoers lines are there, anything that runs as the
+  node's user can update or restart this machine with no tap.
+- **With the third line, anything that runs as that user is as good as root.**
+
+### The helper and `sudo`
+
+The node never runs as root. It asks `sudo` to run one small script, with one of three fixed words. Read both files before you install them.
+
+```bash
+fleet-node units --helper > fleet-node-helper
+sudo install -d -o root -m 0755 /usr/local/libexec
+sudo install -o root -m 0755 fleet-node-helper /usr/local/libexec/fleet-node-helper
+
+fleet-node units --sudoers > fleet-node.sudoers      # with --root for the third line
+visudo -cf fleet-node.sudoers && sudo install -o root -m 0440 fleet-node.sudoers /etc/sudoers.d/fleet-node
+```
+
+For the user `ada`, the lines are:
+
+```text
+ada ALL=(root) NOPASSWD: /usr/local/libexec/fleet-node-helper os-update
+ada ALL=(root) NOPASSWD: /usr/local/libexec/fleet-node-helper reboot
+ada ALL=(root) NOPASSWD: /usr/local/libexec/fleet-node-helper run-root
+```
+
+- **Root has two locks:** the word in `policy.json`, and the third line, which is printed only for `--root`. To keep root shut, leave both
+  as they are.
+- **If this user may already run anything with `sudo` and no password, the second lock is open,** and the policy is the only one left. See
+  what `sudo -n -l` prints.
+- **The lines rely on `sudo` clearing the environment,** as it does unless somebody turned `env_reset` off. With that off, they open more
+  than their verbs, since `apt-get` for one reads settings from its environment.
+- **The helper and its folder must be root's,** closed to writes by others, and no links. If not, the order is refused: "the helper can't be
+  trusted". The folders above are not checked.
+- **When `sudo` has no such line,** the order is refused: "sudo does not allow it". A line that asks for a password can pass that check. The
+  order then fails, and nothing has run.
+- **Make the helper again after you update `fleet-node`.**
+
+### What to know of each
+
+- **A command's text is in the audit log,** with the passkey that approved it, and so is the end of what it printed. Don't put a secret in
+  it. The text of `run-command` can be read by everybody on the machine while it runs, as with any `sh -c`. A root command's can't.
+- **The node can't end a root command,** so the helper does that after 10 minutes. When the node stops, the command goes on.
+- **An update is never broken off,** since that can leave the packages half done. After 60 minutes the hub is told "still running after
+  60 minutes", and the update goes on. It also goes on when the node stops. Its log is `/var/log/fleet-node-os-update.log`, written
+  anew each time.
+- **While an update runs, only `refresh-reading` is done,** also by a node that was started again meanwhile. That one then tells the hub that how
+  the update ended is not known.
+- **An update keeps a config file that you changed.** It needs `apt-get`. Elsewhere, macOS too, it is refused as unsupported.
+- **After `reboot` nothing but `refresh-reading` starts for 5 minutes.** To call a restart off, run `sudo shutdown -c`, or on macOS
+  `sudo killall shutdown`.
+- **When the machine goes down before the result is written,** the hub shows the order as sent until the node is back. Then it shows it as
+  failed: "the node stopped while it ran, and the machine may have restarted". It is never run again.
+
+## What happens to an order
+
+1. An order that the node knows already is skipped. The hub sends each one until it has a result, so this is not an error.
+2. The node checks that it is for this machine, that its time has come and not passed, and that the policy allows it. The first
+   check that fails is the reason that the hub gets.
+3. The node claims it, and writes it in the audit log. Only then does it run.
+4. The result goes into the log too, and to the hub with the next request. It is kept until the hub has it.
+
+- **One job, command, update or restart runs at a time.** Another one waits at the hub, and gets all its checks when its turn comes. So it can expire while it waits.
+- **A job gets only `PATH` and `HOME`** from the environment, and no input.
+- **The hub gets the last 2,000 bytes** of what a job printed. Don't let a job print a secret.
+- **At its time limit** the job and all that it started get a SIGTERM, and 5 seconds later a SIGKILL. Stopping the node does the same.
+  A program that leaves the job's process group is not reached.
+- **An order never runs twice.** After a crash, one that had started is told as failed, and the job may have gone on by itself.
+
+## Its files
+
+| File                                       | What it is                                                                   |
+| ------------------------------------------ | ---------------------------------------------------------------------------- |
+| `~/.config/fleet-node/node.json`           | The hub, this machine's name, and the credential. For its owner alone        |
+| `~/.config/fleet-node/policy.json`         | What a hub may ask                                                           |
+| `~/.local/state/fleet-node/audit.jsonl`    | Each order that was taken or refused, and what came of it                    |
+| `~/.local/state/fleet-node/claims/`        | One small file for each order of the last 48 hours, so only one node runs it |
+| `~/.local/state/fleet-node/outbox.json`    | Results that the hub does not have yet                                       |
+| `~/.local/state/fleet-node/status.json`    | How the last request went                                                    |
+| `~/.local/state/fleet-node/os-update.json` | There while a system update runs                                             |
+| `~/.local/state/fleet-node/run.log`        | On macOS, what the node printed when launchd runs it                         |
+
+- **Nobody else may be able to change these folders.** `~/.config/fleet-node`, `~/.local/state/fleet-node` and its `claims/` must be real
+  folders and not links, be yours, and be closed to writes by others. If not, `run` and `join` stop before they read, write or
+  send anything, and say what to do. A running node doesn't check again until it is started again.
+- **The folders above them are not checked,** such as your home folder. Whoever can change those can swap these.
+- **With no audit line, nothing runs.** When the log can't be written, or has a line in the middle that can't be read, the node takes
+  no orders until it is started again. It still sends its readings. `fleet-node status` says why.
+- **Don't delete the log to put that right** while orders may still wait at the hub: the log is what says which ones ran. An order lives
+  24 hours at most.
+- **When the hub refuses the node (401),** it was revoked or joined again from elsewhere. The node keeps trying and runs nothing.
+
+## What it doesn't do yet
+
+It runs on Linux and macOS only, as your own user. It can't update macOS.

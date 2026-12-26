@@ -1,0 +1,490 @@
+/**
+ * The node itself. It asks the hub, tells it what came of earlier orders, and does what this machine's policy allows. Nobody calls
+ * it: every word between the two is in a request that starts here.
+ */
+import { createHash } from "node:crypto"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { setTimeout as wait } from "node:timers/promises"
+
+import type { HostReading } from "fleet-collector"
+import { type Either, List, Map, None, Option, Ref, Set, type Wire } from "functype"
+
+import { append, type Approved, type AuditLine, claim, claims, dropOldClaims, isHeld, readAudit } from "./audit"
+import { loadConfig, type NodeConfig } from "./config"
+import {
+  idIn,
+  isHigh,
+  MOST_AT_ONCE,
+  MOST_BODY_BYTES,
+  type Order,
+  orderIn,
+  type OrderResult,
+  OS_UPDATE_MOST_MS,
+  RUN_COMMAND_MOST_MS,
+  SYNC_VERSION,
+  type SyncAnswer,
+  syncAnswerIn,
+} from "./contract"
+import { type Places, replaceOwn } from "./files"
+import type { Verb } from "./helper"
+import { ask } from "./hub"
+import { type Ended, runJob } from "./job"
+import { log } from "./log"
+import { loadOutbox, saveOutbox } from "./outbox"
+import { type Job, loadPolicy, mayDo } from "./policy"
+import { isUpdating, ROOT_TOOLS, rootFault, type RootTools, runRoot } from "./root"
+import { forgetUpdate, noteUpdate, updateNoted } from "./updating"
+
+export const SYNC_EVERY_MS = 10_000
+const MOST_WHY = 200
+export type Limits = {
+  readonly updateMs: number
+  /** What a command gets, also from the helper. */
+  readonly commandMs: number
+  /** How much later the node gives up on the helper, so that the helper is the one that ends a command. */
+  readonly graceMs: number
+  readonly rebootMs: number
+  /** How long nothing starts once a restart was asked for. It comes after a minute, unless somebody calls it off. */
+  readonly quietMs: number
+}
+const LIMITS: Limits = {
+  ...{ updateMs: OS_UPDATE_MOST_MS, commandMs: RUN_COMMAND_MOST_MS, graceMs: 30_000 },
+  ...{ rebootMs: 30_000, quietMs: 5 * 60_000 },
+}
+
+export type NodeStatus = Wire<{
+  readonly statusVersion: 1
+  /** When the node last tried. */
+  readonly at: number
+  /** What went wrong with that, or null. */
+  readonly why: string | null
+  /** What the hub said of the reading, or null. */
+  readonly reading: string | null
+  /** Why the node takes no orders, or null when it does. */
+  readonly ordersOff: string | null
+}>
+export const statusPath = (places: Places): string => join(places.state, "status.json")
+
+export type NodeOptions = {
+  readonly places: Places
+  readonly read: (host: string) => Promise<HostReading>
+  readonly now?: () => number
+  readonly stop?: AbortSignal
+  /** Given only by tests, and so are the limits. */
+  readonly tools?: RootTools
+  readonly limits?: Partial<Limits>
+}
+export type FleetNode = {
+  /** One request, and what it brings. It does not wait for a job to end. */
+  readonly sync: () => Promise<void>
+  /** Ends a job that runs, and writes down what came of it. What belongs to root goes on. */
+  readonly close: () => Promise<void>
+}
+
+/** The body to send, and which results are in it: the oldest first, and no more than fit. */
+export const bodyFrom = (
+  reading: Option<HostReading>,
+  waiting: ReadonlyArray<OrderResult>,
+): { readonly body: string; readonly sent: ReadonlyArray<string> } => {
+  const text = (results: ReadonlyArray<OrderResult>): string =>
+    JSON.stringify({ syncVersion: SYNC_VERSION, reading: reading.orNull(), results })
+  const some = waiting.slice(0, MOST_AT_ONCE)
+  const fits = some.findLastIndex((_, i) => Buffer.byteLength(text(some.slice(0, i + 1))) < MOST_BODY_BYTES)
+  const results = some.slice(0, fits + 1)
+  return { body: text(results), sent: results.map((r) => r.id) }
+}
+
+/** Whether the hub should be asked again at once, and with which new reading. */
+type Soon = { readonly isDue: boolean; readonly reading: Option<HostReading> }
+const LATER: Soon = { isDue: false, reading: None() }
+/** What the helper ends with when it had to end a command: by `timeout`, by SIGKILL or by SIGTERM. */
+const CUT = [124, 137, 143]
+/** What may still have come of an order that a node left behind. */
+const LEFT = Map([
+  ["run-job", ", and the job may have gone on"],
+  ["run-command", ", and the command may have gone on"],
+  ["run-command-root", ", and the command may have gone on"],
+  ["reboot", ", and the machine may have restarted"],
+])
+export const openNode = ({
+  places,
+  read,
+  now = Date.now,
+  stop,
+  tools = ROOT_TOOLS,
+  limits: given,
+}: NodeOptions): FleetNode => {
+  const limits = { ...LIMITS, ...given }
+  const known = Ref(Set<string>([]))
+  /** Taken by this very process, so they are not left behind. */
+  const mine = Ref(Set<string>([]))
+  const outbox = Ref(List<OrderResult>([]))
+  const ordersOff = Ref(None<string>())
+  /** The one thing at a time that this node does beside its readings, and how to stop it or to let go of it. */
+  const running = Ref(None<{ readonly stop: () => void; readonly settled: Promise<void> }>())
+  /** How to let go of an update that this process started. It is there until that is over, also past its time limit. */
+  const ownUpdate = Ref(None<() => void>())
+  /** One that an earlier run of the node started. */
+  const leftUpdate = Ref(false)
+  /** Until when nothing starts, because the machine is about to restart. By a clock that nobody can set. */
+  const quietUntil = Ref(0)
+  const isBusy = (): boolean =>
+    running.get().isSome() || ownUpdate.get().isSome() || leftUpdate.get() || performance.now() < quietUntil.get()
+  const badBefore = Ref(Set<string>([]))
+  /** Whether another process of this node had an order when this one looked. */
+  const othersHold = Ref(false)
+  const isStopping = Ref(false)
+
+  /** Until the node is started again, by somebody who has seen why. */
+  const turnOff = (why: string): void => {
+    if (ordersOff.get().isSome()) return
+    ordersOff.set(Option(why))
+    log.error(`it takes no orders: ${why}`)
+  }
+  const write = (line: AuditLine): boolean =>
+    append(places, line).fold(
+      (e) => {
+        turnOff(e.message)
+        return false
+      },
+      () => true,
+    )
+  const save = (): void =>
+    saveOutbox(places, outbox.get().toArray()).fold(
+      (e) => log.warn(`outbox.json can't be written: ${e.message}`),
+      () => undefined,
+    )
+  const finish = (result: OrderResult): void => {
+    // Also when it can't be written: the hub should still hear what happened.
+    write({ event: "result", id: result.id, result, at: now() })
+    outbox.set(outbox.get().add(result))
+    save()
+  }
+  const settled = (id: string, state: "failed" | "refused", why: string): OrderResult => ({
+    ...{ id, state, why: why.slice(0, MOST_WHY), exitCode: null, startedAt: null, endedAt: now(), tail: null },
+  })
+
+  /** What was taken and never settled, by a process that is gone. It never runs again, and the hub is told. */
+  const settleLeft = (): void =>
+    readAudit(places).fold(
+      (e) => turnOff(e.message),
+      (lines) => {
+        const taken = lines.flatMap((l) => (l.event === "taken" ? [l] : []))
+        const done = Set(lines.flatMap((l) => (l.event === "result" ? [l.id] : [])))
+        const seen = Set(taken.map((l) => l.id)).union(Set(claims(places)))
+        known.set(known.get().union(seen).union(done))
+        const update = updateNoted(places).flatMap((u) => u.id)
+        // An update is told of when it has ended, and not before.
+        const open = seen.toArray().filter((id) => !done.has(id) && !mine.get().has(id) && !update.contains(id))
+        const [held, left] = [
+          open.filter((id) => isHeld(places, id, now())),
+          open.filter((id) => !isHeld(places, id, now())),
+        ]
+        othersHold.set(held.length > 0)
+        left.forEach((id) =>
+          finish(
+            settled(
+              id,
+              "failed",
+              Option(taken.find((l) => l.id === id)).fold(
+                () => "the node stopped before it ran",
+                (l) => `the node stopped while it ran${LEFT.get(l.action).getOrElse(() => "")}`,
+              ),
+            ),
+          ),
+        )
+      },
+    )
+  const start = (): void => {
+    readAudit(places)
+      .flatMap(() => append(places, { event: "started", at: now() }))
+      .flatMap(() => loadOutbox(places, now()))
+      .fold(
+        (e) => turnOff(e.message),
+        (results) => {
+          outbox.set(List(results))
+          settleLeft()
+        },
+      )
+    dropOldClaims(places, now())
+  }
+
+  /** Whether this process is the one that may go on with it. */
+  const takes = (id: string): boolean => {
+    const isMine = claim(places, id).fold(
+      (e) => {
+        turnOff(e.message)
+        return false
+      },
+      (made) => made,
+    )
+    known.set(known.get().add(id))
+    if (isMine) mine.set(mine.get().add(id))
+    return isMine
+  }
+  const refuse = (id: string, why: string): void => {
+    if (takes(id)) finish(settled(id, "refused", why))
+  }
+  const refresh = async (order: Order, host: string): Promise<Soon> => {
+    if (!begins(order, None())) return LATER
+    const startedAt = now()
+    const reading = await readingOf(host)
+    finish(
+      reading.fold<OrderResult>(
+        () => settled(order.id, "failed", "a reading could not be taken"),
+        () => ({ id: order.id, state: "done", why: null, exitCode: null, startedAt, endedAt: now(), tail: null }),
+      ),
+    )
+    return { isDue: reading.isSome(), reading }
+  }
+  /** Whether it may go on: it is this process's, and it is written down. */
+  const begins = (order: Order, job: Option<string>): boolean => {
+    const more: Partial<Approved> = isHigh(order.action) && "approval" in order ? { approval: order.approval } : {}
+    const text = "text" in order.args ? { text: order.args.text } : {}
+    return (
+      takes(order.id) &&
+      write({ event: "taken", id: order.id, action: order.action, job: job.orNull(), ...more, ...text, at: now() })
+    )
+  }
+  /** Goes on beside the syncs. */
+  const watch = (id: string, ended: Promise<Ended>, end: () => void): void => {
+    const settledNow = ended.then((result) => {
+      finish({ id, ...result })
+      running.set(None())
+    })
+    running.set(Option({ stop: end, settled: settledNow }))
+  }
+  const run = (order: Order, name: Option<string>, job: Job): void => {
+    if (!begins(order, name)) return
+    const { ended, stop: end } = runJob(job, now)
+    watch(order.id, ended, () => end("the node was stopped, and ended it"))
+  }
+  const update = (order: Order): void => {
+    if (!begins(order, None())) return
+    // Before it starts, or a node that starts after a crash would not know of it.
+    const noted = noteUpdate(places, order.id, None())
+    if (noted.isLeft()) {
+      finish(settled(order.id, "failed", `os-update.json can't be written: ${noted.value.message}`))
+      return
+    }
+    const late = `still running after ${Math.round(limits.updateMs / 60_000)} minutes`
+    const { pid, ended, gone, letGo } = runRoot(
+      { verb: "os-update", input: "", limitMs: limits.updateMs, late },
+      tools,
+      now,
+    )
+    noteUpdate(places, order.id, pid).fold(
+      (e) => log.warn(`os-update.json can't be written: ${e.message}`),
+      () => undefined,
+    )
+    // With no word to the hub: the node tells it when it has started again and the update is over.
+    ownUpdate.set(Option(() => letGo(None())))
+    void ended.then((result) => finish({ id: order.id, ...result }))
+    void Promise.all([gone, ended]).then(() => {
+      forgetUpdate(places)
+      ownUpdate.set(None())
+    })
+  }
+  const asRoot = (order: Order, text: string): void => {
+    if (!begins(order, None())) return
+    const late = "it was not over in time, and may go on"
+    const limitMs = limits.commandMs + limits.graceMs
+    const { ended, letGo } = runRoot({ verb: "run-root", input: text, limitMs, late }, tools, now)
+    const began = performance.now()
+    const told = ended.then((r) => {
+      const isCut = Option(r.exitCode).exists((c) => CUT.includes(c)) && performance.now() - began >= limits.commandMs
+      return isCut ? { ...r, why: `it ran past its ${limits.commandMs / 1000} seconds, and was ended` } : r
+    })
+    watch(order.id, told, () => letGo(Option("the node was stopped, and the command may have gone on")))
+  }
+  const reboot = async (order: Order): Promise<Soon> => {
+    if (!begins(order, None())) return LATER
+    const late = "the restart was not confirmed in time, and may still come"
+    quietUntil.set(performance.now() + limits.quietMs)
+    const { ended } = runRoot({ verb: "reboot", input: "", limitMs: limits.rebootMs, late }, tools, now)
+    const result = await ended
+    // With an exit code, it is known that no restart will come.
+    if (Option(result.exitCode).exists((c) => c !== 0)) quietUntil.set(0)
+    finish({ id: order.id, ...result })
+    // The hub should hear of it while there is time.
+    return { isDue: true, reading: None() }
+  }
+  /** What needs a person's approval. The contract let no order through without it. */
+  const approved = async (order: Extract<Order, { readonly approval: unknown }>): Promise<Soon> => {
+    if (order.action === "run-command") {
+      const { text } = order.args
+      const job = {
+        program: "/bin/sh",
+        args: List.of("-c", text).toArray(),
+        cwd: homedir(),
+        timeoutSec: limits.commandMs / 1000,
+      }
+      run(order, None(), job)
+      return LATER
+    }
+    const verb: Verb = order.action === "run-command-root" ? "run-root" : order.action
+    const fault = await rootFault(verb, tools)
+    // The node can have been stopped while sudo was asked.
+    if (!mayGoOn(order.id)) return LATER
+    if (fault.isSome()) {
+      fault.forEach((why) => refuse(order.id, why))
+      return LATER
+    }
+    if (order.action === "reboot") return reboot(order)
+    if (order.action === "os-update") update(order)
+    else asRoot(order, order.args.text)
+    return LATER
+  }
+  /** An update that an earlier run of the node started. Nothing else begins before it is over. */
+  const lookAfterUpdate = async (): Promise<void> => {
+    if (ownUpdate.get().isSome()) return
+    const noted = updateNoted(places)
+    const isOn = await noted.foldAsync(
+      () => Promise.resolve(false),
+      ({ pid }) => isUpdating(pid, tools),
+    )
+    leftUpdate.set(isOn)
+    if (isOn) return
+    // Another process that started it, and still runs, tells of it itself.
+    if (noted.flatMap((u) => u.id).exists((i) => isHeld(places, i, now()))) return
+    noted.forEach(({ id }) => {
+      id.filter((i) => !isTold(i)).forEach((i) =>
+        finish(settled(i, "failed", "the node was started again during the update, so how it ended is not known")),
+      )
+      forgetUpdate(places)
+    })
+  }
+  const isTold = (id: string): boolean =>
+    readAudit(places).fold(
+      // Then it can't be told from here either.
+      () => true,
+      (lines) => lines.some((l) => l.event === "result" && l.id === id),
+    )
+  const obey = async (order: Order, host: string): Promise<Soon> => {
+    // Left as it is, with no line: the hub sends it again, and it gets all its checks when its turn comes.
+    if (order.action !== "refresh-reading" && isBusy()) return LATER
+    const may = mayDo(order, host, now(), loadPolicy(places))
+    if (may.isLeft()) {
+      refuse(order.id, may.value.message)
+      return LATER
+    }
+    if (order.action === "refresh-reading") return refresh(order, host)
+    if (order.action !== "run-job") return approved(order)
+    may.forEach((job) => job.forEach((j) => run(order, Option(order.args.job), j)))
+    return LATER
+  }
+
+  /** The hub sends it again each time, so it is written down only when the last answer did not have it. */
+  const noteBad = (bad: ReadonlyArray<unknown>): void => {
+    const marked = bad.map((v) => [createHash("sha256").update(JSON.stringify(v)).digest("hex"), v] as const)
+    marked
+      .filter(([mark]) => !badBefore.get().has(mark))
+      .forEach(([, v]) => {
+        const why = orderIn(v).fold(
+          (e) => e.message,
+          () => "",
+        )
+        write({ event: "bad-order", why, at: now() })
+      })
+    badBefore.set(Set(marked.map(([mark]) => mark)))
+  }
+  const handle = async (given: SyncAnswer["orders"], host: string): Promise<Soon> => {
+    if (ordersOff.get().isSome()) return LATER
+    noteBad(given.filter((v) => idIn(v).isNone()))
+    const fresh = given.filter((v) => idIn(v).exists((id) => !known.get().has(id)))
+    fresh.forEach((v) =>
+      orderIn(v).fold(
+        (e) => idIn(v).forEach((id) => (mayGoOn(id) ? refuse(id, `it is not a good order: ${e.message}`) : undefined)),
+        () => undefined,
+      ),
+    )
+    const orders = fresh.flatMap((v) => orderIn(v).toOption().toArray()).toSorted((a, b) => a.issuedAt - b.issuedAt)
+    return orders.reduce<Promise<Soon>>(async (before, order) => {
+      const so = await before
+      if (!mayGoOn(order.id)) return so
+      const more = await obey(order, host)
+      return { isDue: so.isDue || more.isDue, reading: more.reading.orElse(() => so.reading) }
+    }, Promise.resolve(LATER))
+  }
+  const mayGoOn = (id: string): boolean => ordersOff.get().isNone() && !isStopping.get() && !known.get().has(id)
+
+  const readingOf = (host: string): Promise<Option<HostReading>> =>
+    read(host).then(
+      (r) => Option(r),
+      () => None(),
+    )
+  /** What the last request came to, for `fleet-node status`. It is told once, when it changes. */
+  const lastWhy = Ref(Option("nothing was asked yet"))
+  const note = (why: Option<string>, reading: Option<string>): void => {
+    const status: NodeStatus = {
+      ...{ statusVersion: 1, at: now(), why: why.orNull(), reading: reading.orNull() },
+      ordersOff: ordersOff.get().orNull(),
+    }
+    replaceOwn(statusPath(places), status, false).fold(
+      (e) => log.warn(`status.json can't be written: ${e.message}`),
+      () => undefined,
+    )
+    if (lastWhy.getAndSet(why).orNull() !== why.orNull()) log.info(why.getOrElse(() => "the hub answers"))
+  }
+  const exchange = async ({ hub, host, credential }: NodeConfig, reading: Option<HostReading>): Promise<void> => {
+    const { body, sent } = bodyFrom(reading, outbox.get().toArray())
+    const said = await ask({ hub, path: "v1/sync", body, credential: Option(credential), stop })
+    const answer: Either<Error, SyncAnswer> = said.flatMap((v) =>
+      syncAnswerIn(v).mapLeft((e) => new Error(`the hub's answer is no good: ${e.message}`)),
+    )
+    if (answer.isLeft()) {
+      // A stop cuts the request off, and that is nobody's fault.
+      if (!isStopping.get()) note(Option(answer.value.message), None())
+      return
+    }
+    const { value } = answer
+    if (sent.length > 0) {
+      outbox.set(outbox.get().filter((r) => !sent.includes(r.id)))
+      save()
+    }
+    const asked = await handle(value.orders, host)
+    note(None(), Option(value.reading))
+    if (asked.isDue && !isStopping.get()) await exchange({ hub, host, credential }, asked.reading)
+  }
+  const sync = async (): Promise<void> => {
+    if (othersHold.get()) settleLeft()
+    await lookAfterUpdate()
+    // Read each time, so that joining again needs no restart.
+    const config = loadConfig(places)
+    if (config.isLeft()) return note(Option(config.value.message), None())
+    const { value } = config
+    await exchange(value, await readingOf(value.host))
+  }
+  const close = async (): Promise<void> => {
+    isStopping.set(true)
+    ownUpdate.get().forEach((letGo) => letGo())
+    await running.get().foldAsync(
+      () => undefined,
+      ({ stop: end, settled: over }) => {
+        end()
+        return over
+      },
+    )
+  }
+  start()
+  stop?.addEventListener("abort", () => isStopping.set(true), { once: true })
+  return { sync, close }
+}
+
+async function* turns(everyMs: number, stop: AbortSignal): AsyncGenerator<void, void, void> {
+  while (!stop.aborted) {
+    const began = performance.now()
+    yield
+    const rest = Math.max(0, everyMs - (performance.now() - began))
+    await wait(rest, undefined, { signal: stop }).catch(() => undefined)
+  }
+}
+/** Asks every 10 seconds until it is stopped. */
+export const runNode = async (
+  o: NodeOptions & { readonly stop: AbortSignal; readonly everyMs?: number },
+): Promise<void> => {
+  const node = openNode(o)
+  for await (const _ of turns(o.everyMs ?? SYNC_EVERY_MS, o.stop)) await node.sync()
+  await node.close()
+}

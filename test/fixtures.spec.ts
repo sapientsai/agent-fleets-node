@@ -1,0 +1,50 @@
+/** The published fixtures are what this contract takes, so another program can trust them. */
+import { createHash } from "node:crypto"
+
+import { hostReadingIn } from "fleet-collector"
+import { describe, expect, it } from "vitest"
+
+import {
+  batchBytes,
+  batchChallenge,
+  batchIn,
+  isHigh,
+  orderIn,
+  resultIn,
+  syncAnswerIn,
+  syncRequestIn,
+} from "../src/contract"
+import { batches, orders, results, syncAnswers, syncRequests, waitingOrders } from "../src/fixtures"
+
+const ACTIONS = ["os-update", "reboot", "refresh-reading", "run-command", "run-command-root", "run-job"]
+
+describe("the fixtures", () => {
+  it("have one good order for each action", () => {
+    expect(orders.map((o) => orderIn(o).isRight())).toEqual(orders.map(() => true))
+    expect(orders.map((o) => o.action).toSorted()).toEqual(ACTIONS)
+    expect(Object.keys(waitingOrders).toSorted()).toEqual(ACTIONS.filter(isHigh))
+  })
+  it.each(batches)("have the bytes and the challenge for $name", ({ batch, bytes, challenge }) => {
+    expect(batchIn(batch).isRight()).toBe(true)
+    expect(batchBytes(batch).toString("utf8")).toBe(bytes)
+    expect(batchChallenge(batch)).toBe(challenge)
+    expect(createHash("sha256").update(bytes, "utf8").digest("base64url")).toBe(challenge)
+  })
+  it("have a batch with every action that needs approval, in another order than the bytes have", () => {
+    const last = batches.at(-1)!.batch.orders
+    expect(last.map((o) => o.action).toSorted()).toEqual(ACTIONS.filter(isHigh))
+    expect(last.map((o) => o.id)).not.toEqual(last.map((o) => o.id).toSorted())
+  })
+  it("have a good result for each way to end", () => {
+    expect(results.map((r) => [r.state, resultIn(r).isRight()])).toEqual([
+      ["done", true],
+      ["failed", true],
+      ["refused", true],
+    ])
+  })
+  it("have good sync messages, with a reading that the collector takes", () => {
+    expect(syncRequests.map((r) => syncRequestIn(r).isRight())).toEqual([true, true])
+    expect(syncAnswers.map((a) => syncAnswerIn(a).isRight())).toEqual([true, true, true])
+    expect(hostReadingIn(syncRequests.at(-1)!.reading, "box-a", 1_798_000_000_000).isRight()).toBe(true)
+  })
+})

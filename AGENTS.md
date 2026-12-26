@@ -1,0 +1,93 @@
+# AGENTS.md
+
+This file guides coding agents, and people, who work in this repository.
+
+## What this is
+
+`fleet-node` is a program for each machine. It asks a hub for work, and does only what the machine's own `policy.json` allows. The repository is `agent-fleets-node`, and on npm it is `fleet-node`. README.md is for a new reader, and `docs/node.md` describes all that it does.
+
+- `src/cli.ts` starts the program, and `src/command.ts` is its commands: `join`, `run`, `status` and `units`.
+- `src/contract.ts` is what a hub and a node say to each other, as pure functions. It is published as `fleet-node/contract`.
+- `src/fixtures.ts` is made-up messages as plain data. It is published as `fleet-node/fixtures`.
+- `src/node.ts` is the node itself: it syncs, and takes and settles orders. `src/hub.ts` makes the requests.
+- `src/policy.ts` says what is allowed. `src/audit.ts` and `src/outbox.ts` keep what was done, and what the hub doesn't know yet.
+- `src/job.ts` runs a job or a command. `src/root.ts` asks `sudo` for the helper, whose text is in `src/helper.ts`.
+- `src/files.ts` and `src/folders.ts` say which files can be trusted. `src/units.ts` is the text of the systemd and launchd files.
+
+## Checks
+
+```bash
+pnpm install
+pnpm run ci          # the one check: format, lint, types, tests and build. Changes nothing
+pnpm validate        # the same, but fixes format and lint first
+```
+
+To run a part of the tests, call Vitest itself, because `pnpm test` always runs them all:
+
+```bash
+pnpm exec vitest run test/policy.spec.ts   # one file
+pnpm exec vitest run -t "the fixtures"     # by name
+```
+
+Type `pnpm run ci`. A bare `pnpm ci` is pnpm's own clean install, not this script.
+
+It must pass on Node 24 and 26, on Linux and macOS. `.github/workflows/node.js.yml` runs all but Node 26 on macOS.
+
+## Rules that keep the node safe to run
+
+- **It opens no port.** Every exchange starts here.
+- **What a hub sends is not trusted.** A message is checked with `src/contract.ts` and is taken whole or refused whole. A refusal never repeats what is in it.
+- **The machine decides.** An order is run only when `policy.json` allows it, and no order can change that file.
+- **No line in the audit log, no work.** The line is on the disk before anything starts. An order never runs twice.
+- **A token or a credential is never printed or logged.**
+- **It never runs as root.** Only the helper does, with one of its fixed words, and an administrator installs it by hand.
+
+## The package
+
+- **No package is needed to run it.** `functype`, `functype-log` and `fleet-collector` are built in, so they are under `devDependencies`, with exact versions. The build fails on any other package, and a test runs the built files where no other package is.
+- **The types are not built in.** They ask for `functype`, which is an optional peer dependency. With a copy of its types in here, TypeScript runs out of memory in a program that uses both.
+- **It runs nothing when it is installed.** Never add an install script.
+- **The contract and the fixtures touch nothing:** no files, no programs, no network.
+
+## Changing the contract
+
+Hubs and nodes of different versions talk to each other. Change `src/contract.ts`, the fixtures and `docs/node.md` together. The bytes that `batchBytes` gives can't change without a new `batchVersion`, because a passkey signs them. The bytes in the fixtures are written out, never worked out.
+
+## Code
+
+- **Lint is part of the check, and one warning fails it.** `oxlint.config.ts` uses `ts-builds/oxlint-functype`. It covers all of the code: never exempt a file or a folder, and never add a disable comment.
+- **functype:** use `Option` for a value that may be absent, `Either` for an answer that may be refused, and `Try` around what may throw. Return a `Left`; don't throw.
+- **A shape that goes into a file or a message keeps its nulls,** with its type in `Wire<…>`. Code that decides something from a missing value uses `Option`.
+- **`type`, not `interface`.** No `any`. All data is `readonly`.
+- **The answer goes to stdout. Everything else goes through `log` in `src/log.ts`,** which writes to stderr. Pass it one string.
+- **Comments say why, in plain words and short sentences.** So do the docs and the messages.
+
+## Tests
+
+- They are in `test/*.spec.ts`, and use Vitest.
+- **Every name, path and output in a test is made up,** such as `box-a` or `hub.example`.
+- Tests write only in a folder from `tempHome()` in `test/fixture.ts`, and give a program that they start a home folder of its own.
+- **No test calls the real `sudo`, helper, `systemctl`, `launchctl` or npm.** `fakeRoot()` stands in for the first three.
+- A test that needs one system says so with `it.runIf`, and passes on the others.
+- Break the code on purpose once, and see the new test fail.
+
+## Versions of the tools
+
+- **Node:** `.nvmrc` holds an exact version, which the publish workflow uses. Pin the patch, never a bare major: npm comes with Node, and some versions of npm can't publish without a token. `engines` is the oldest that users may have.
+- **pnpm:** the exact version is in `packageManager`. Change it with `pnpm self-update <version>`, run `pnpm install`, and commit `package.json` and `pnpm-lock.yaml` together.
+- **`pnpm/action-setup` is pinned exactly.** Give it no `version:`, because it reads `packageManager`.
+- **pnpm's settings** are in `pnpm-workspace.yaml`. An unknown key there fails the install.
+
+## Publishing
+
+CI publishes when a version tag is pushed. Do it only when the owner asks for a release.
+
+```bash
+npm version patch   # or minor. It changes package.json, commits, and makes the tag
+git push --follow-tags
+```
+
+`publish.yml` checks that the tag is the version in `package.json`, runs the check, and publishes with npm's trusted publishing and provenance, so no token is kept. Then it waits for the file to be there, and makes a GitHub release.
+
+- **A version with a dash,** such as `1.2.3-next.0`, goes to npm's `next` tag, and its GitHub release is a pre-release.
+- **Never publish a version that is broken on purpose.** It stays on npm.
