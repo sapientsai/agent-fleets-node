@@ -115,7 +115,7 @@ export const reading = (host: string): HostReading => ({
 type Seen = {
   readonly path: string
   readonly auth: string | undefined
-  readonly body: { readonly reading: unknown; readonly results: ReadonlyArray<OrderResult> }
+  readonly body: { readonly node?: unknown; readonly reading: unknown; readonly results: ReadonlyArray<OrderResult> }
 }
 export type FakeHub = {
   readonly url: string

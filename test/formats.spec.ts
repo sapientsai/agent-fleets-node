@@ -1,0 +1,89 @@
+/**
+ * Each file as 0.1.0 writes it, and so as it can read it. A version on trial may write nothing else, because 0.1.0 may be the one
+ * that it is rolled back to. When this fails, a form was changed: see "Changing what the node writes" in AGENTS.md.
+ */
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
+import { Option } from "functype"
+import { describe, expect, it } from "vitest"
+
+import { append, auditPath, claim } from "../src/audit"
+import { configPath, saveConfig } from "../src/config"
+import type { OrderResult } from "../src/contract"
+import { openNode, statusPath } from "../src/node"
+import { outboxPath, saveOutbox } from "../src/outbox"
+import { firstPolicy, policyPath } from "../src/policy"
+import { noteUpdate, updatePath } from "../src/updating"
+import { command, CREDENTIAL, fakeHub, joined, places, reading } from "./fixture"
+
+const ID = "0b8f5a52-6c1e-4d3a-9f27-000000000001"
+const json = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"))
+const RESULT: OrderResult = {
+  ...{ id: ID, state: "failed", why: "it ended with 3", exitCode: 3, startedAt: 1, endedAt: 2, tail: "no" },
+}
+
+describe("the files of 0.1.0", () => {
+  it("node.json", () => {
+    const p = places()
+    saveConfig(p, { hub: "https://hub.example/", host: "box-a", credential: CREDENTIAL }).orThrow()
+    expect(json(configPath(p))).toEqual({
+      ...{ nodeVersion: 1, hub: "https://hub.example/", host: "box-a", credential: CREDENTIAL },
+    })
+  })
+  it("policy.json", () => {
+    const p = places()
+    firstPolicy(p).orThrow()
+    expect(json(policyPath(p))).toEqual({
+      policyVersion: 1,
+      actions: {
+        ...{ "refresh-reading": "deny", "run-job": "deny", "os-update": "deny", reboot: "deny" },
+        ...{ "run-command": "deny", "run-command-root": "deny" },
+      },
+      jobs: {},
+    })
+  })
+  it("audit.jsonl, with every kind of line", async () => {
+    const hub = await fakeHub()
+    const p = joined(places(), hub.url)
+    hub.orders.push(null, command("true"))
+    const node = openNode({ places: p, read: (host) => Promise.resolve(reading(host)) })
+    await node.sync()
+    append(p, { event: "taken", id: ID, action: "run-job", job: "tests", at: 1 }).orThrow()
+    append(p, { event: "result", id: ID, result: RESULT, at: 2 }).orThrow()
+    const lines = readFileSync(auditPath(p), "utf8").trim().split("\n")
+    const kinds = lines.map((l) => {
+      const line = JSON.parse(l) as { readonly event: string; readonly result?: object }
+      return [
+        line.event,
+        Object.keys(line).toSorted().join(),
+        Object.keys(line.result ?? {})
+          .toSorted()
+          .join(),
+      ]
+    })
+    const result = "endedAt,exitCode,id,startedAt,state,tail,why"
+    expect(kinds).toEqual([
+      ["started", "at,event", ""],
+      ["bad-order", "at,event,why", ""],
+      ["result", "at,event,id,result", result],
+      ["taken", "action,at,event,id,job", ""],
+      ["result", "at,event,id,result", result],
+    ])
+  })
+  it("outbox.json, a claim, os-update.json and status.json", async () => {
+    const hub = await fakeHub()
+    const p = joined(places(), hub.url)
+    saveOutbox(p, [RESULT]).orThrow()
+    expect(json(outboxPath(p))).toEqual({ outboxVersion: 1, logBytes: 0, results: [RESULT] })
+    claim(p, ID).orThrow()
+    expect(readFileSync(join(p.state, "claims", ID), "utf8")).toBe(String(process.pid))
+    noteUpdate(p, ID, Option(7)).orThrow()
+    expect(json(updatePath(p))).toEqual({ updateVersion: 1, id: ID, pid: 7 })
+    const q = joined(places(), hub.url)
+    await openNode({ places: q, read: (host) => Promise.resolve(reading(host)) }).sync()
+    expect(json(statusPath(q))).toEqual({
+      ...{ statusVersion: 1, at: expect.any(Number), why: null, reading: "kept", ordersOff: null },
+    })
+  })
+})

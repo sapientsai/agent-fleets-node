@@ -17,10 +17,12 @@ export type Policy = {
   /** Those that need a person's approval too, which the order must bring with it. */
   readonly allowed: ReadonlyArray<Action>
   readonly jobs: ReadonlyArray<readonly [name: string, job: Job]>
+  /** Actions in the file that this version doesn't know: a newer one may, or the name is a mistake. They allow nothing. */
+  readonly unknown: ReadonlyArray<string>
 }
 const LOW: ReadonlyArray<Action> = ["refresh-reading", "run-job"]
 const HIGH: ReadonlyArray<HighAction> = ["os-update", "reboot", "run-command", "run-command-root"]
-const ACTIONS: ReadonlyArray<Action> = [...LOW, ...HIGH]
+export const ACTIONS: ReadonlyArray<Action> = [...LOW, ...HIGH]
 /** The one word that lets an action through. */
 const wordFor = (a: Action): string => (isHigh(a) ? "approve" : "allow")
 export const MOST_TIMEOUT_SEC = 3600
@@ -50,16 +52,21 @@ const jobFrom = (v: unknown): Job => {
   }
   return { program: command[0]!, args: command.slice(1), cwd, timeoutSec }
 }
+/** One that is no plain name could move a cursor, so it is not told. */
+const unknownIn = (actions: Fields): ReadonlyArray<string> =>
+  Object.keys(actions)
+    .filter((a) => !ACTIONS.some((known) => known === a))
+    .map((a) => (JOB.test(a) ? a : "one that is no plain name"))
 /**
  * Taken whole or refused whole, but for the word on an action: every word other than its own is a no to that action alone.
- * But "allow" on one that needs approval is a mistake that its owner must see, so it spoils the whole file.
+ * But "allow" on one that needs approval is a mistake that its owner must see, so it spoils the whole file. An action that isn't
+ * known is let be: it could not run anyway, and the file must still do after a step back to an older version.
  */
 export const policyIn = (v: unknown): Either<Error, Policy> => {
   if (!isObject(v) || v.policyVersion !== 1) return Left(new Error("it is not a version 1 policy"))
   if (!hasOnly(v, ["policyVersion", "actions", "jobs"])) return Left(new Error("it has a key that isn't known"))
   const { actions, jobs } = v
-  if (!isObject(actions) || !hasOnly(actions, ACTIONS))
-    return Left(new Error("actions must be an object with only the actions that are known"))
+  if (!isObject(actions)) return Left(new Error("actions must be an object"))
   if (HIGH.some((a) => actions[a] === "allow"))
     return Left(new Error('os-update, reboot, run-command and run-command-root can only be "deny" or "approve"'))
   if (!isObject(jobs)) return Left(new Error("jobs must be an object"))
@@ -72,6 +79,7 @@ export const policyIn = (v: unknown): Either<Error, Policy> => {
         Right({
           allowed: ACTIONS.filter((a) => actions[a] === wordFor(a)),
           jobs: Object.entries(jobs).map(([name, job]) => [name, jobFrom(job)] as const),
+          unknown: unknownIn(actions),
         }),
       (why) => Left(new Error(why)),
     )

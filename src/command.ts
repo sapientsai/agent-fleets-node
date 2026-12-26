@@ -130,10 +130,11 @@ const status = (places: Places, out: Out): number => {
   )
   loadPolicy(places).fold(
     (e) => out(`policy    everything is denied: ${e.message}`),
-    ({ allowed, jobs }) => {
+    ({ allowed, jobs, unknown }) => {
       out(
         `allowed   ${allowed.length === 0 ? "nothing" : allowed.map((a) => (isHigh(a) ? `${a} (once approved)` : a)).join(", ")}`,
       )
+      if (unknown.length > 0) out(`ignored   ${unknown.join(", ")} (this version doesn't know it)`)
       out(`jobs      ${jobs.length === 0 ? "none" : jobs.map(([name]) => name).join(", ")}`)
     },
   )

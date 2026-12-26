@@ -36,7 +36,8 @@ describe("a policy", () => {
     ["no object", []],
     ["another version", { ...POLICY, policyVersion: 2 }],
     ["a key that isn't known", { ...POLICY, more: 1 }],
-    ["an action that isn't known", { ...POLICY, actions: { ...ALL, reboot: "allow" } }],
+    ["allow on an action that needs approval", { ...POLICY, actions: { ...ALL, reboot: "allow" } }],
+    ["no actions", { ...POLICY, actions: [] }],
     ["no jobs", { policyVersion: 1, actions: ALL }],
     ["a program without its full path", { ...POLICY, jobs: { a: { ...JOB, command: ["true"] } } }],
     ["no program", { ...POLICY, jobs: { a: { ...JOB, command: [] } } }],
@@ -50,10 +51,18 @@ describe("a policy", () => {
   ])("is refused whole with %s", (_, v) => {
     expect(why(policyIn(v))).not.toBeNull()
   })
+  it("ignores an action that it doesn't know, whatever its word, and names it", () => {
+    for (const word of ["allow", "approve", "deny", 1]) {
+      const p = policyIn({ ...POLICY, actions: { ...ALL, "paint-the-moon": word, "\u001b[2J": word } }).orThrow()
+      expect(p.allowed).toEqual(["refresh-reading", "run-job"])
+      expect(p.unknown).toEqual(["paint-the-moon", "one that is no plain name"])
+    }
+    expect(policyIn(POLICY).orThrow().unknown).toEqual([])
+  })
   it("denies all in the first one, and never writes over one that is there", () => {
     const p = places()
     expect(firstPolicy(p).orThrow()).toBe(true)
-    expect(loadPolicy(p).orThrow()).toEqual({ allowed: [], jobs: [] })
+    expect(loadPolicy(p).orThrow()).toEqual({ allowed: [], jobs: [], unknown: [] })
     expect(statSync(policyPath(p)).mode & 0o777).toBe(0o600)
     put(policyPath(p), "mine")
     expect(firstPolicy(p).orThrow()).toBe(false)
@@ -101,6 +110,21 @@ describe("the files that others must not change", () => {
     chmodSync(join(p.config, "node.json"), 0o640)
     expect(loadPolicy(p).isRight()).toBe(true)
     expect(why(loadConfig(p))).toBe("node.json can't be used: others can read it")
+  })
+  it("takes a node.json with keys that it doesn't know, and none that lacks one it needs", () => {
+    const p = joined(places(), "https://hub.example/")
+    const path = join(p.config, "node.json")
+    const file = JSON.parse(readFileSync(path, "utf8")) as Readonly<Record<string, unknown>>
+    put(path, JSON.stringify({ ...file, hubs: ["https://moon.example/"], more: null }))
+    expect(loadConfig(p).orThrow()).toEqual({ hub: "https://hub.example/", host: HOST_NAME, credential: CREDENTIAL })
+    for (const key of Object.keys(file)) {
+      put(path, JSON.stringify({ ...file, [key]: undefined }))
+      expect([key, loadConfig(p).isLeft()]).toEqual([key, true])
+    }
+    for (const text of ["null", "[]", "1", JSON.stringify({ ...file, nodeVersion: 2 })]) {
+      put(path, text)
+      expect([text, loadConfig(p).isLeft()]).toEqual([text, true])
+    }
   })
   it("never repeats what is in a bad node.json", () => {
     const p = joined(places(), "https://hub.example/")

@@ -21,12 +21,15 @@ import { type Either, Left, Option, Right, Try } from "functype"
 export type Places = {
   /** `node.json` and `policy.json`. */
   readonly config: string
-  /** `audit.jsonl`, `claims/`, `outbox.json` and `status.json`. */
+  /** `audit.jsonl`, `claims/`, `outbox.json`, `status.json` and `update.json`. */
   readonly state: string
+  /** The launcher, and `versions/` with a folder for each version of this program. */
+  readonly code: string
 }
 export const placesIn = (home: string): Places => ({
   config: join(home, ".config", "fleet-node"),
   state: join(home, ".local", "state", "fleet-node"),
+  code: join(home, ".local", "lib", "fleet-node"),
 })
 
 const MOST_BYTES = 256 * 1024
@@ -80,6 +83,7 @@ export const jsonIn = (text: string): Either<Error, unknown> =>
   Try(() => JSON.parse(text) as unknown).toEither(() => new Error("it is not JSON"))
 
 export const makeOwnDir = (dir: string): void => void mkdirSync(dir, { recursive: true, mode: 0o700 })
+export const versionsDir = (places: Places): string => join(places.code, "versions")
 /** A file that was just made or renamed is only sure to be there after a crash once its folder is on the disk too. */
 export const settleDir = (dir: string): void => {
   const fd = openSync(dir, "r")

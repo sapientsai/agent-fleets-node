@@ -65,7 +65,9 @@ describe("the audit log", () => {
   })
   it.each([
     ["no JSON", "what?"],
-    ["an event that isn't known", '{"event":"new","at":1}'],
+    ["an event that is no text", '{"event":1,"at":1}'],
+    ["no event", '{"at":1}'],
+    ["a list", '[{"event":"started","at":1}]'],
     ["a taken line without its id", '{"event":"taken","at":1}'],
     ["a result that isn't one", `{"event":"result","id":"${id(1)}","result":{},"at":1}`],
     ["null", "null"],
@@ -76,6 +78,38 @@ describe("the audit log", () => {
     expect(readAudit(p).isLeft()).toBe(true)
     taken(p, 2)
     expect(readAudit(p).isLeft()).toBe(true)
+  })
+})
+
+describe("a log that a newer version wrote in", () => {
+  const NEW = '{"event":"moon","id":"x","at":1}\n'
+  const all = (p: Places) =>
+    readAudit(p)
+      .orThrow()
+      .map((l) => l.event)
+  it("is read without the lines that this one doesn't know", () => {
+    const p = places()
+    taken(p, 1)
+    appendFileSync(auditPath(p), NEW)
+    result(p, 1)
+    appendFileSync(auditPath(p), NEW)
+    expect(all(p)).toEqual(["taken", "result"])
+  })
+  it("still can't be used when a line before or after such a one is broken", () => {
+    for (const text of [`what?\n${NEW}`, `${NEW}what?\n`]) {
+      const p = places()
+      taken(p, 1)
+      appendFileSync(auditPath(p), text)
+      expect([text, readAudit(p).isLeft()]).toEqual([text, true])
+    }
+  })
+  it("still excuses such a line that was cut off", () => {
+    const p = places()
+    taken(p, 1)
+    appendFileSync(auditPath(p), NEW.slice(0, 12))
+    expect(all(p)).toEqual(["taken"])
+    result(p, 1)
+    expect(all(p)).toEqual(["taken", "torn", "result"])
   })
 })
 

@@ -23,12 +23,10 @@ export const hubIn = (given: string): Either<Error, string> =>
 
 export const configPath = (places: Places): string => join(places.config, "node.json")
 type Fields = Readonly<Record<string, unknown>>
-const KEYS = ["credential", "host", "hub", "nodeVersion"]
 const configIn = (v: unknown): Either<Error, NodeConfig> => {
-  const isWhole =
-    typeof v === "object" && v !== null && Object.keys(v).toSorted().join() === KEYS.join() && "nodeVersion" in v
-  if (!isWhole || v.nodeVersion !== 1) return Left(new Error("it is not a version 1 node.json"))
-  const { hub, host, credential } = v as Fields
+  // Other keys may be there, from a newer version.
+  const { nodeVersion, hub, host, credential } = (v ?? {}) as Fields
+  if (nodeVersion !== 1) return Left(new Error("it is not a version 1 node.json"))
   // The contract knows what a name and a secret look like.
   return joinAnswerIn({ credential })
     .flatMap(() => joinRequestIn({ joinVersion: 1, token: credential, host }))

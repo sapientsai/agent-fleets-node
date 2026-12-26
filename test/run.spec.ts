@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { None, Option } from "functype"
 import { describe, expect, it, vi } from "vitest"
 
+import { aboutNode } from "../src/about"
 import { append, auditPath, claim, claims } from "../src/audit"
 import { configPath } from "../src/config"
 import { MOST_BODY_BYTES, type OrderResult, resultIn } from "../src/contract"
@@ -29,6 +30,7 @@ import {
   writePolicy,
 } from "./fixture"
 
+const ABOUT = aboutNode(places(), None(), None())
 const read = (host: string) => Promise.resolve(reading(host))
 const setUp = async (jobs = {}, word = "allow") => {
   const hub = await fakeHub()
@@ -154,7 +156,7 @@ describe("a sync", () => {
     })
     // One such byte takes six in JSON.
     const big = Array.from({ length: 40 }, (_, i) => result(i, "\u0001".repeat(2000)))
-    const some = bodyFrom(Option(reading(HOST_NAME)), big)
+    const some = bodyFrom(Option(reading(HOST_NAME)), big, ABOUT)
     expect(Buffer.byteLength(some.body)).toBeLessThan(MOST_BODY_BYTES)
     expect(some.sent).toEqual(big.slice(0, some.sent.length).map((r) => r.id))
     expect(some.sent.length).toBeGreaterThan(15)
@@ -163,9 +165,22 @@ describe("a sync", () => {
       bodyFrom(
         None(),
         big.map((r) => ({ ...r, tail: "" })),
+        ABOUT,
       ).sent,
     ).toHaveLength(32)
-    expect(bodyFrom(None(), []).sent).toEqual([])
+    expect(bodyFrom(None(), [], ABOUT).sent).toEqual([])
+  })
+  it("counts all of the body, and fills it as far as it goes", () => {
+    const one = (n: number): OrderResult => ({
+      ...{ id: `0b8f5a52-6c1e-4d3a-9f27-${String(n).padStart(12, "0")}`, state: "done", why: null },
+      ...{ exitCode: 0, startedAt: 1, endedAt: 2, tail: "" },
+    })
+    const rest = Array.from({ length: 29 }, (_, i) => ({ ...one(i + 1), tail: "\u0001".repeat(1400) }))
+    const from = (n: number) => bodyFrom(None(), [{ ...one(0), tail: "x".repeat(n) }, ...rest], ABOUT)
+    // As much as fits beside the others, to the byte.
+    const most = MOST_BODY_BYTES - 1 - Buffer.byteLength(from(0).body)
+    expect([Buffer.byteLength(from(most).body), from(most).sent.length]).toEqual([MOST_BODY_BYTES - 1, 30])
+    expect(from(most + 1).sent).toHaveLength(29)
   })
 })
 
@@ -349,6 +364,65 @@ describe("a node that can't write", () => {
     await node.sync()
     expect([m.runs(), hub.results]).toEqual([0, []])
     expect(statusOf(p).ordersOff).toBe("the audit log can't be used: it has a line that can't be read")
+  })
+})
+
+describe("whether the node works", () => {
+  it("is so once the hub took a sync, and not before", async () => {
+    const { hub, node } = await setUp()
+    expect(node.isHealthy()).toBe(false)
+    hub.answer = (_req, res) => void res.writeHead(500).end()
+    await node.sync()
+    hub.answer = (_req, res) => void res.end('{"no":"answer"}')
+    await node.sync()
+    expect(node.isHealthy()).toBe(false)
+    hub.answer = null
+    await node.sync()
+    expect(node.isHealthy()).toBe(true)
+  })
+  it("is not so while it takes no orders, though it syncs", async () => {
+    const { hub, p } = await setUp()
+    appendFileSync(auditPath(p), "what?\n")
+    append(p, { event: "started", at: 1 }).orThrow()
+    const node = openNode({ places: p, read })
+    await node.sync()
+    expect([hub.seen.length, node.isHealthy()]).toEqual([1, false])
+  })
+  it("is no longer so once an order can't be written down", async () => {
+    const { hub, p, node } = await setUp()
+    await node.sync()
+    expect(node.isHealthy()).toBe(true)
+    rmSync(auditPath(p))
+    mkdirSync(auditPath(p))
+    hub.orders.push(refresh())
+    await node.sync()
+    expect(node.isHealthy()).toBe(false)
+  })
+})
+
+describe("files that a newer version wrote", () => {
+  it("keep an older one neither from its orders nor from its hub", async () => {
+    const m = marker()
+    const { hub, p } = await setUp({ tests: m.job })
+    append(p, { event: "started", at: 1 }).orThrow()
+    appendFileSync(auditPath(p), '{"event":"moon","at":2}\n')
+    const add = (path: string, more: object) =>
+      writeFileSync(path, JSON.stringify({ ...(JSON.parse(readFileSync(path, "utf8")) as object), ...more }))
+    add(configPath(p), { moons: 1 })
+    add(join(p.config, "policy.json"), {
+      actions: { "refresh-reading": "allow", "run-job": "allow", "paint-the-moon": "approve" },
+    })
+    hub.orders.push(jobOrder("tests"))
+    // The log writes each level to stderr.
+    const noted = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const node = openNode({ places: p, read })
+    await syncUntil(node, hub, 1)
+    hub.orders.push(refresh())
+    await syncUntil(node, hub, 2)
+    const said = noted.mock.calls.flat().map(String)
+    noted.mockRestore()
+    expect([m.runs(), node.isHealthy(), hub.results.map((r) => r.state)]).toEqual([1, true, ["done", "done"]])
+    expect(said.filter((t) => t.includes("paint-the-moon"))).toHaveLength(1)
   })
 })
 

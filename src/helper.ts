@@ -2,7 +2,7 @@
  * What this node may do as root, as two files that an administrator installs by hand: a helper of three fixed verbs, and the lines
  * that let `sudo` run it. Pure: it makes text, and writes and installs nothing.
  */
-import { type Either, Left, Right } from "functype"
+import { type Either, Left, List, type Option, Right } from "functype"
 
 import { MOST_TEXT_BYTES, RUN_COMMAND_MOST_MS } from "./contract"
 
@@ -11,6 +11,17 @@ export const SYSTEMD = "/run/systemd/system"
 /** One fixed name, so that systemd never runs two updates at once, and a node that starts can ask after it. */
 export const UPDATE_UNIT = "fleet-node-os-update"
 export type Verb = "os-update" | "reboot" | "run-root"
+
+/** Goes up with every change to the text below, so that the hub can tell an old helper. No update of the node replaces it. */
+export const HELPER_VERSION = 1
+const VERSION_LINE = "# fleet-node-helper version "
+/** From the text of a helper. None when it has no such line. */
+export const helperVersionIn = (text: string): Option<number> =>
+  List(text.split("\n"))
+    .find((l) => l.startsWith(VERSION_LINE))
+    .map((l) => l.slice(VERSION_LINE.length))
+    .filter((n) => /^[1-9]\d{0,5}$/.test(n))
+    .map(Number)
 
 export type HelperParts = {
   readonly path: string
@@ -29,6 +40,7 @@ const REAL: HelperParts = {
 export const helperText = (parts: Partial<HelperParts> = {}): string => {
   const { path, log, systemd, limitSec } = { ...REAL, ...parts }
   return `#!/bin/sh
+${VERSION_LINE}${HELPER_VERSION}
 # Made by \`fleet-node units --helper\`. Make it again rather than edit it.
 # It belongs to root, and sudo runs it for the node with one of three words and nothing else.
 PATH=${path}

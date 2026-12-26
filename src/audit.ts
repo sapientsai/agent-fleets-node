@@ -75,19 +75,25 @@ export const auditBytes = (places: Places): number =>
     (n) => n,
   )
 
-const lineIn = (text: string): Option<AuditLine> =>
+type Whole = { readonly event: string }
+const KNOWN: ReadonlyArray<string> = ["started", "torn", "bad-order", "taken", "result"] satisfies ReadonlyArray<
+  AuditLine["event"]
+>
+const isKnown = (l: Whole): l is AuditLine => KNOWN.includes(l.event)
+/** A line of an event that isn't known is whole too: a newer version wrote it, and was then rolled back. */
+const lineIn = (text: string): Option<Whole> =>
   jsonIn(text)
     .toOption()
     .filter((v) => {
       const { event, result } = (v ?? {}) as { readonly event?: unknown; readonly result?: unknown }
-      if (event === "started" || event === "torn" || event === "bad-order") return true
       if (event === "taken") return idIn(v).isSome()
-      return event === "result" && idIn(v).isSome() && resultIn(result).isRight()
+      if (event === "result") return idIn(v).isSome() && resultIn(result).isRight()
+      return typeof event === "string"
     })
-    .map((v) => v as AuditLine)
+    .map((v) => v as Whole)
 /**
  * All of it from a byte on. A line that can't be read is let through only when a crash cut it off: it is the last and has no end,
- * or a "torn" line follows it. Any other means that the log can't say what ran.
+ * or a "torn" line follows it. Any other means that the log can't say what ran. Events that aren't known are left out.
  */
 export const readAudit = (places: Places, from = 0): Either<Error, ReadonlyArray<AuditLine>> =>
   Try(() => readFileSync(auditPath(places)))
@@ -108,7 +114,7 @@ export const readAudit = (places: Places, from = 0): Either<Error, ReadonlyArray
         )
       if (!read.every((l, i) => l.isSome() || isExcused(i)))
         return Left<Error, ReadonlyArray<AuditLine>>(new Error("it has a line that can't be read"))
-      return Right<Error, ReadonlyArray<AuditLine>>(read.flatMap((l) => l.toArray()))
+      return Right<Error, ReadonlyArray<AuditLine>>(read.flatMap((l) => l.toArray()).filter(isKnown))
     })
     .mapLeft((e) => new Error(`the audit log can't be used: ${e.message}`))
 

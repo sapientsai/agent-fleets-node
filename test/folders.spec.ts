@@ -46,6 +46,8 @@ const DIRS = {
   config: (p: Places) => p.config,
   state: (p: Places) => p.state,
   claims: (p: Places) => join(p.state, "claims"),
+  code: (p: Places) => p.code,
+  versions: (p: Places) => join(p.code, "versions"),
 }
 const FAULTS = {
   "a link": (dir: string) => {
@@ -66,16 +68,16 @@ const FAULTS = {
     return `others can write to it. Run: chmod go-w ${dir}`
   },
 }
-/** Joined, allowed everything, and with all three folders. */
+/** Joined, allowed everything, and with all five folders. */
 const ready = async () => {
   const hub = await fakeHub()
   const p = joined(places(), hub.url)
   writePolicy(p)
-  fs.mkdirSync(DIRS.claims(p), { recursive: true, mode: 0o700 })
+  for (const dir of [DIRS.claims(p), DIRS.versions(p)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   return { hub, p }
 }
 const all = (p: Places): ReadonlyArray<string> =>
-  [p.config, p.state].flatMap((dir) =>
+  [p.config, p.state, p.code].flatMap((dir) =>
     fs.readdirSync(dir, { recursive: true }).map((f) => {
       const path = join(dir, String(f))
       return fs.statSync(path).isFile() ? `${path}: ${fs.readFileSync(path, "utf8")}` : path

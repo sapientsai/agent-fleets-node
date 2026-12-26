@@ -25,6 +25,14 @@ fleet-node status   # what it may do, and how its last request went
 - **Exit code:** 0 when it went well, 1 when this machine has not joined or could not, 2 for a wrong command.
 - **The token is on the command line,** so it can stay in your shell's history. By then it has been used.
 
+## What it tells the hub
+
+With each request the node sends its last reading of the hardware, the results that the hub doesn't have yet, and this of itself:
+
+- its version, the version of Node, the system and the kind of processor,
+- which helper is there, if any, and whether an update of `fleet-node` is under way,
+- which actions this version can do. What it **may** do is in `policy.json`, and the hub is not told that.
+
 ## Keep it running
 
 `fleet-node units` prints one file, for systemd or for launchd, and says on stderr where to save it. It installs and starts nothing.
@@ -83,6 +91,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 - **`run-job`** runs one of the `jobs`, by its name.
 - **Only the word `allow` allows.** Any other word, or none, denies that action. (Four more actions have a word of their own, below.) A key that isn't known, or a job that isn't
   right, denies everything, and `fleet-node status` says why.
+- **An action that this version doesn't know is ignored,** and the rest still counts. `fleet-node status` names it, so look there when
+  you may have misspelled one.
 - **`command`** is the full path of a program and then its arguments, each as it is. There is no shell, so `*`, `$HOME` and `|` mean
   nothing special.
 - **`cwd`** is a full path, and **`timeoutSec`** is 1 to 3600.
@@ -143,7 +153,8 @@ ada ALL=(root) NOPASSWD: /usr/local/libexec/fleet-node-helper run-root
   trusted". The folders above are not checked.
 - **When `sudo` has no such line,** the order is refused: "sudo does not allow it". A line that asks for a password can pass that check. The
   order then fails, and nothing has run.
-- **Make the helper again after you update `fleet-node`.**
+- **Make the helper again after you update `fleet-node`,** when its number went up. The number is in its second line, and the node tells
+  it to the hub. Nothing that comes from the hub can replace the helper.
 
 ### What to know of each
 
@@ -187,14 +198,18 @@ ada ALL=(root) NOPASSWD: /usr/local/libexec/fleet-node-helper run-root
 | `~/.local/state/fleet-node/outbox.json`    | Results that the hub does not have yet                                       |
 | `~/.local/state/fleet-node/status.json`    | How the last request went                                                    |
 | `~/.local/state/fleet-node/os-update.json` | There while a system update runs                                             |
+| `~/.local/state/fleet-node/update.json`    | Which version of `fleet-node` runs, and which one is on its way              |
+| `~/.local/lib/fleet-node/`                 | The program itself, with a folder for each version. Not in use yet           |
 | `~/.local/state/fleet-node/run.log`        | On macOS, what the node printed when launchd runs it                         |
 
-- **Nobody else may be able to change these folders.** `~/.config/fleet-node`, `~/.local/state/fleet-node` and its `claims/` must be real
-  folders and not links, be yours, and be closed to writes by others. If not, `run` and `join` stop before they read, write or
+- **Nobody else may be able to change these folders.** `~/.config/fleet-node`, `~/.local/state/fleet-node` and its `claims/`, and
+  `~/.local/lib/fleet-node` and its `versions/` must be real folders and not links, be yours, and be closed to writes by others. If not, `run` and `join` stop before they read, write or
   send anything, and say what to do. A running node doesn't check again until it is started again.
 - **The folders above them are not checked,** such as your home folder. Whoever can change those can swap these.
 - **With no audit line, nothing runs.** When the log can't be written, or has a line in the middle that can't be read, the node takes
   no orders until it is started again. It still sends its readings. `fleet-node status` says why.
+- **What a newer version wrote is no fault.** Lines of a kind that isn't known, and keys that aren't known in `node.json` and `update.json`,
+  are passed over. So an older version can go on after a step back.
 - **Don't delete the log to put that right** while orders may still wait at the hub: the log is what says which ones ran. An order lives
   24 hours at most.
 - **When the hub refuses the node (401),** it was revoked or joined again from elsewhere. The node keeps trying and runs nothing.

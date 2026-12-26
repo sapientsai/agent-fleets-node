@@ -12,6 +12,7 @@ This file guides coding agents, and people, who work in this repository.
 - `src/node.ts` is the node itself: it syncs, and takes and settles orders. `src/hub.ts` makes the requests.
 - `src/policy.ts` says what is allowed. `src/audit.ts` and `src/outbox.ts` keep what was done, and what the hub doesn't know yet.
 - `src/job.ts` runs a job or a command. `src/root.ts` asks `sudo` for the helper, whose text is in `src/helper.ts`.
+- `src/about.ts` is what the node tells of itself with each sync. `src/pointer.ts` reads `update.json`.
 - `src/files.ts` and `src/folders.ts` say which files can be trusted. `src/units.ts` is the text of the systemd and launchd files.
 
 ## Checks
@@ -52,6 +53,16 @@ It must pass on Node 24 and 26, on Linux and macOS. `.github/workflows/node.js.y
 ## Changing the contract
 
 Hubs and nodes of different versions talk to each other. Change `src/contract.ts`, the fixtures and `docs/node.md` together. The bytes that `batchBytes` gives can't change without a new `batchVersion`, because a passkey signs them. The bytes in the fixtures are written out, never worked out.
+
+## Changing what the node writes
+
+An update can be rolled back, and then an older version reads what a newer one wrote.
+
+- **A version on trial writes only what 0.1.0 can read.** It may write a newer form once it is confirmed, and not before.
+- **A release may read a new form. Only the next release may write it,** so that one step back by hand is safe too.
+- **Readers let be what they don't know:** events in `audit.jsonl`, keys in `node.json` and `update.json`, and actions in `policy.json`. What is broken is still a fault.
+- `test/formats.spec.ts` holds each file as 0.1.0 writes it. When it fails, you changed a form: follow the rules above, and don't just change the test.
+- **Changing the text of the helper raises `HELPER_VERSION`.** A test holds its hash.
 
 ## Code
 

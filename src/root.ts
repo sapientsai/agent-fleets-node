@@ -10,7 +10,7 @@ import { None, Option, Ref, Try } from "functype"
 
 import { tailOf } from "./contract"
 import { OTHERS_WRITE } from "./files"
-import { HELPER, SYSTEMD, UPDATE_UNIT, type Verb } from "./helper"
+import { HELPER, helperVersionIn, SYSTEMD, UPDATE_UNIT, type Verb } from "./helper"
 import { type Ended, keepEnd, PLAIN_PATH } from "./job"
 
 /** Given only in code. Nothing in the environment or in a file can name another. */
@@ -71,6 +71,16 @@ const helperFault = ({ helper, owner }: RootTools): Option<string> => {
       faultOf("the file", file, file.isFile()).orElse(() => faultOf("its folder", dir, dir.isDirectory())),
   )
 }
+const MOST_HELPER_BYTES = 64 * 1024
+/** Which helper is there. Reading it needs no `sudo`. None when it can't be trusted, since then it could say anything. */
+export const helperVersion = (tools: RootTools): Option<number> =>
+  helperFault(tools).fold(
+    () =>
+      Try(() => (statSync(tools.helper).size > MOST_HELPER_BYTES ? "" : readFileSync(tools.helper, "utf8")))
+        .toOption()
+        .flatMap(helperVersionIn),
+    () => None<number>(),
+  )
 /** Why this machine won't do it, if it won't. Nothing has run then. */
 export const rootFault = async (verb: Verb, tools: RootTools): Promise<Option<string>> => {
   const isThere = Try(() => statSync(tools.apt)).isSuccess()

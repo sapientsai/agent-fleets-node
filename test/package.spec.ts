@@ -34,14 +34,16 @@ const askedFor = (text: string): ReadonlyArray<string> => {
 const isNodes = (name: string): boolean => name.startsWith("node:") && isBuiltin(name)
 const strays = (text: string): ReadonlyArray<string> =>
   askedFor(text).filter((name) => !name.startsWith("./") && !BUNDLED.includes(name) && !isNodes(name))
+/** The one file outside `src` that is asked for, by the one that tells the version. */
+const isVersion = (stray: string): boolean => stray === "about.ts: ../package.json"
 
 describe("the source", () => {
   it("asks for nothing but Node and the three packages that are built in", () => {
     const files = readdirSync("src")
     expect(files).toContain("contract.ts")
-    expect(files.flatMap((f) => strays(readFileSync(join("src", f), "utf8")).map((name) => `${f}: ${name}`))).toEqual(
-      [],
-    )
+    const found = files.flatMap((f) => strays(readFileSync(join("src", f), "utf8")).map((name) => `${f}: ${name}`))
+    expect(found.filter(isVersion)).toHaveLength(1)
+    expect(found.filter((stray) => !isVersion(stray))).toEqual([])
   })
   it("would be caught asking for more, in every way there is to ask", () => {
     const bad = [
@@ -128,7 +130,7 @@ describe("what is built", () => {
     expect([uses("contract.js"), uses("fixtures.js")]).toEqual([["node:buffer", "node:crypto"], []])
     for (const name of readdirSync(dist)) expect([name, built(name).includes("import.meta")]).toEqual([name, false])
   })
-  it("sends a reading with the collector's own version, and not this package's", async () => {
+  it("tells the version that was built, and the collector's own, whatever package.json says later", async () => {
     const hub = await fakeHub()
     joined(placesIn(home), hub.url)
     // This package's version is made another, or the two could be the same by chance.
@@ -143,6 +145,7 @@ describe("what is built", () => {
     }
     expect(await over).toBe(0)
     const { version } = JSON.parse(readFileSync("node_modules/fleet-collector/package.json", "utf8")) as Package
+    expect(hub.seen[0]!.body.node).toMatchObject({ programVersion: pkg.version, launcherVersion: null })
     expect(hub.seen[0]!.body.reading).toMatchObject({ collector: { name: "agent-fleets-collector", version } })
   }, 30_000)
   it("runs with no other package there", () => {

@@ -10,6 +10,7 @@ import { setTimeout as wait } from "node:timers/promises"
 import type { HostReading } from "fleet-collector"
 import { type Either, List, Map, None, Option, Ref, Set, type Wire } from "functype"
 
+import { type About, aboutNode } from "./about"
 import { append, type Approved, type AuditLine, claim, claims, dropOldClaims, isHeld, readAudit } from "./audit"
 import { loadConfig, type NodeConfig } from "./config"
 import {
@@ -32,8 +33,8 @@ import { ask } from "./hub"
 import { type Ended, runJob } from "./job"
 import { log } from "./log"
 import { loadOutbox, saveOutbox } from "./outbox"
-import { type Job, loadPolicy, mayDo } from "./policy"
-import { isUpdating, ROOT_TOOLS, rootFault, type RootTools, runRoot } from "./root"
+import { type Job, loadPolicy, mayDo, type Policy } from "./policy"
+import { helperVersion, isUpdating, ROOT_TOOLS, rootFault, type RootTools, runRoot } from "./root"
 import { forgetUpdate, noteUpdate, updateNoted } from "./updating"
 
 export const SYNC_EVERY_MS = 10_000
@@ -78,6 +79,11 @@ export type NodeOptions = {
 export type FleetNode = {
   /** One request, and what it brings. It does not wait for a job to end. */
   readonly sync: () => Promise<void>
+  /**
+   * Whether this program works: the hub took a sync of its own, and it takes orders. A node that syncs and takes no orders could
+   * never be updated again. Whatever else must hold for that comes in here.
+   */
+  readonly isHealthy: () => boolean
   /** Ends a job that runs, and writes down what came of it. What belongs to root goes on. */
   readonly close: () => Promise<void>
 }
@@ -86,9 +92,10 @@ export type FleetNode = {
 export const bodyFrom = (
   reading: Option<HostReading>,
   waiting: ReadonlyArray<OrderResult>,
+  about: About,
 ): { readonly body: string; readonly sent: ReadonlyArray<string> } => {
   const text = (results: ReadonlyArray<OrderResult>): string =>
-    JSON.stringify({ syncVersion: SYNC_VERSION, reading: reading.orNull(), results })
+    JSON.stringify({ syncVersion: SYNC_VERSION, node: about, reading: reading.orNull(), results })
   const some = waiting.slice(0, MOST_AT_ONCE)
   const fits = some.findLastIndex((_, i) => Buffer.byteLength(text(some.slice(0, i + 1))) < MOST_BODY_BYTES)
   const results = some.slice(0, fits + 1)
@@ -135,6 +142,8 @@ export const openNode = ({
   /** Whether another process of this node had an order when this one looked. */
   const othersHold = Ref(false)
   const isStopping = Ref(false)
+  const wasHeard = Ref(false)
+  const isHealthy = (): boolean => wasHeard.get() && ordersOff.get().isNone()
 
   /** Until the node is started again, by somebody who has seen why. */
   const turnOff = (why: string): void => {
@@ -361,10 +370,22 @@ export const openNode = ({
       () => true,
       (lines) => lines.some((l) => l.event === "result" && l.id === id),
     )
+  const unknownBefore = Ref("")
+  /** Told once, and again when the file names others. */
+  const noteUnknown = (unknown: ReadonlyArray<string>): void => {
+    const names = unknown.join(", ")
+    if (unknownBefore.getAndSet(names) !== names && names !== "")
+      log.warn(`policy.json has actions that this version doesn't know, and they are ignored: ${names}`)
+  }
+  const policyNow = (): Either<Error, Policy> =>
+    loadPolicy(places).map((policy) => {
+      noteUnknown(policy.unknown)
+      return policy
+    })
   const obey = async (order: Order, host: string): Promise<Soon> => {
     // Left as it is, with no line: the hub sends it again, and it gets all its checks when its turn comes.
     if (order.action !== "refresh-reading" && isBusy()) return LATER
-    const may = mayDo(order, host, now(), loadPolicy(places))
+    const may = mayDo(order, host, now(), policyNow())
     if (may.isLeft()) {
       refuse(order.id, may.value.message)
       return LATER
@@ -428,7 +449,7 @@ export const openNode = ({
     if (lastWhy.getAndSet(why).orNull() !== why.orNull()) log.info(why.getOrElse(() => "the hub answers"))
   }
   const exchange = async ({ hub, host, credential }: NodeConfig, reading: Option<HostReading>): Promise<void> => {
-    const { body, sent } = bodyFrom(reading, outbox.get().toArray())
+    const { body, sent } = bodyFrom(reading, outbox.get().toArray(), aboutNode(places, helperVersion(tools), None()))
     const said = await ask({ hub, path: "v1/sync", body, credential: Option(credential), stop })
     const answer: Either<Error, SyncAnswer> = said.flatMap((v) =>
       syncAnswerIn(v).mapLeft((e) => new Error(`the hub's answer is no good: ${e.message}`)),
@@ -444,6 +465,7 @@ export const openNode = ({
       save()
     }
     const asked = await handle(value.orders, host)
+    wasHeard.set(true)
     note(None(), Option(value.reading))
     if (asked.isDue && !isStopping.get()) await exchange({ hub, host, credential }, asked.reading)
   }
@@ -468,8 +490,9 @@ export const openNode = ({
     )
   }
   start()
+  void policyNow()
   stop?.addEventListener("abort", () => isStopping.set(true), { once: true })
-  return { sync, close }
+  return { sync, isHealthy, close }
 }
 
 async function* turns(everyMs: number, stop: AbortSignal): AsyncGenerator<void, void, void> {

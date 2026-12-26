@@ -5,7 +5,7 @@ import { codeOf } from "fleet-collector"
 import { List, None, Option, Try } from "functype"
 
 import { claimsDir } from "./audit"
-import { isAnothers, OTHERS_WRITE, type Places } from "./files"
+import { isAnothers, OTHERS_WRITE, type Places, versionsDir } from "./files"
 
 const faultOf = (dir: string, s: Stats): Option<string> => {
   if (s.isSymbolicLink()) return Option("it is a link. Put a real folder there")
@@ -15,7 +15,7 @@ const faultOf = (dir: string, s: Stats): Option<string> => {
 }
 /** The first thing wrong with them, and what to do about it. One that is not there yet is no fault: the node makes it. */
 export const folderFault = (places: Places): Option<string> =>
-  List([places.config, places.state, claimsDir(places)])
+  List([places.config, places.state, claimsDir(places), places.code, versionsDir(places)])
     .flatMap((dir) =>
       List(
         // The folder itself, and not what it links to.
