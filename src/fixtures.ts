@@ -2,7 +2,22 @@
  * Messages of every kind that a hub and a node send each other, as plain data. Both sides test with them, so both take the same
  * messages and sign the same bytes. Every host, id and hash here is made up.
  */
-import type { Batch, HighAction, NodeInfo, Order, OrderResult, SyncAnswer, SyncRequest, WaitingOrder } from "./contract"
+import type { Wire } from "functype"
+
+import type {
+  Batch,
+  HealState,
+  HighAction,
+  HistoryAnswer,
+  Inventory,
+  NodeInfo,
+  Order,
+  OrderResult,
+  Sample,
+  SyncAnswer,
+  SyncRequest,
+  WaitingOrder,
+} from "./contract"
 
 const AT = 1_798_000_000_000
 const UNTIL = AT + 60 * 60_000
@@ -98,7 +113,7 @@ export const results: ReadonlyArray<OrderResult> = [
   { id: idOf(3), state: "failed", why: "it ended with 3", exitCode: 3, startedAt: AT, endedAt: AT + 5, tail: "" },
   { id: idOf(5), state: "refused", why: "denied here", exitCode: null, startedAt: null, endedAt: AT, tail: null },
 ]
-/** What two nodes say of themselves: one that the launcher started, on trial, and one that runs without it. */
+/** What three nodes say of themselves: one that the launcher started, on trial, one that runs without it, and a later one. */
 export const nodes: ReadonlyArray<NodeInfo> = [
   {
     ...{ programVersion: "1.2.3-next.0", contract: 1 },
@@ -121,6 +136,12 @@ export const nodes: ReadonlyArray<NodeInfo> = [
     ...{ helperVersion: null, launcherVersion: null },
     ...{ capabilities: ["refresh-reading", "run-job", "reboot", "run-command", "run-command-root"], update: null },
   },
+  {
+    ...{ programVersion: "1.3.0", contract: 1 },
+    runtime: { node: "24.15.0", platform: "linux", arch: "arm64" },
+    ...{ helperVersion: 1, launcherVersion: 1, helperWanted: 2 },
+    ...{ capabilities: ["refresh-reading", "run-job", "update-node"], update: null },
+  },
 ]
 export const syncRequests: ReadonlyArray<SyncRequest> = [
   { syncVersion: 1, reading: null, results: [] },
@@ -140,4 +161,82 @@ export const syncAnswers: ReadonlyArray<SyncAnswer> = [
   { reading: "none", orders: [] },
   { reading: "kept", orders },
   { reading: "refused: it is too old", orders: [] },
+]
+
+const EPOCH = "7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27"
+export type HistoryBytes = Wire<{
+  readonly name: string
+  /** The body as it is sent. Written out here, and never made from what is below. */
+  readonly bytes: string
+  readonly epoch: string
+  /** Those of its samples that are good, without the keys that aren't known. The same goes for the other two. */
+  readonly samples: ReadonlyArray<Sample>
+  readonly inventory: Inventory | null
+  readonly heal: ReadonlyArray<HealState> | null
+}>
+/** Bodies of `POST v1/history`, and what a hub must read in each. */
+export const historyRequests: ReadonlyArray<HistoryBytes> = [
+  {
+    name: "the first of a run",
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[],"inventory":{"at":1798000000000,"osRelease":"Debian GNU/Linux 13 (trixie)","tools":[{"name":"node","version":"24.15.0"},{"name":"python3","version":"3.13.5+dfsg-2"},{"name":"tailscale","version":null}]},"heal":[{"name":"web-is-up","state":"ok","failures":0,"ranToday":0,"lastRanAt":null},{"name":"disk-has-room","state":"gave-up","failures":3,"ranToday":2,"lastRanAt":1797999000000}]}`,
+    ...{ epoch: EPOCH, samples: [] },
+    inventory: {
+      ...{ at: AT, osRelease: "Debian GNU/Linux 13 (trixie)" },
+      tools: [
+        { name: "node", version: "24.15.0" },
+        { name: "python3", version: "3.13.5+dfsg-2" },
+        { name: "tailscale", version: null },
+      ],
+    },
+    heal: [
+      { name: "web-is-up", state: "ok", failures: 0, ranToday: 0, lastRanAt: null },
+      { name: "disk-has-room", state: "gave-up", failures: 3, ranToday: 2, lastRanAt: AT - 1_000_000 },
+    ],
+  },
+  {
+    name: "two minutes",
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[{"seq":1,"at":1798000000000,"cpu":12.5,"ram":40,"disk":71.3,"gpu":null,"vram":null},{"seq":2,"at":1798000060000,"cpu":0,"ram":100,"disk":71.3,"gpu":98.7,"vram":33.3}],"inventory":null,"heal":null}`,
+    epoch: EPOCH,
+    samples: [
+      { seq: 1, at: AT, cpu: 12.5, ram: 40, disk: 71.3, gpu: null, vram: null },
+      { seq: 2, at: AT + 60_000, cpu: 0, ram: 100, disk: 71.3, gpu: 98.7, vram: 33.3 },
+    ],
+    ...{ inventory: null, heal: null },
+  },
+  {
+    name: "what the owner turned off, and no rules",
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[],"inventory":{"at":1798000000000,"osRelease":null,"tools":null},"heal":[]}`,
+    ...{ epoch: EPOCH, samples: [], inventory: { at: AT, osRelease: null, tools: null }, heal: [] },
+  },
+  {
+    name: "a bad sample between two good ones",
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[{"seq":3,"at":1798000120000,"cpu":1,"ram":null,"disk":null,"gpu":null,"vram":null},{"seq":4,"at":1798000180000,"cpu":101,"ram":null,"disk":null,"gpu":null,"vram":null},{"seq":5,"at":1798000240000,"cpu":2,"ram":null,"disk":null,"gpu":null,"vram":null}],"inventory":null,"heal":null}`,
+    epoch: EPOCH,
+    samples: [
+      { seq: 3, at: AT + 120_000, cpu: 1, ram: null, disk: null, gpu: null, vram: null },
+      { seq: 5, at: AT + 240_000, cpu: 2, ram: null, disk: null, gpu: null, vram: null },
+    ],
+    ...{ inventory: null, heal: null },
+  },
+  {
+    name: "keys of a later version",
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[{"seq":6,"at":1798000300000,"cpu":3,"ram":null,"disk":null,"gpu":null,"vram":null,"later":1}],"inventory":{"at":1798000000000,"osRelease":"macOS 26.1","tools":[{"name":"git","version":"2.51.0","later":1}],"later":1},"heal":[{"name":"web-is-up","state":"failing","failures":1,"ranToday":0,"lastRanAt":null,"later":1}],"later":1}`,
+    epoch: EPOCH,
+    samples: [{ seq: 6, at: AT + 300_000, cpu: 3, ram: null, disk: null, gpu: null, vram: null }],
+    inventory: { at: AT, osRelease: "macOS 26.1", tools: [{ name: "git", version: "2.51.0" }] },
+    heal: [{ name: "web-is-up", state: "failing", failures: 1, ranToday: 0, lastRanAt: null }],
+  },
+]
+export type HistoryAnswerBytes = { readonly name: string; readonly bytes: string; readonly answer: HistoryAnswer }
+export const historyAnswers: ReadonlyArray<HistoryAnswerBytes> = [
+  {
+    name: "nothing kept yet",
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","upTo":0}`,
+    answer: { historyVersion: 1, epoch: EPOCH, upTo: 0 },
+  },
+  {
+    name: "two minutes kept",
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","upTo":2}`,
+    answer: { historyVersion: 1, epoch: EPOCH, upTo: 2 },
+  },
 ]

@@ -4,6 +4,7 @@ import type { Option } from "functype"
 import { version } from "../package.json" with { type: "json" }
 import { CONTRACT, type NodeInfo } from "./contract"
 import type { Places } from "./files"
+import { HELPER_VERSION } from "./helper"
 import { loadPointer } from "./pointer"
 import { ACTIONS } from "./policy"
 
@@ -26,6 +27,7 @@ export const aboutNode = (places: Places, helper: Option<number>, launcher: Opti
   runtime: { node: process.versions.node, platform: process.platform, arch: process.arch },
   helperVersion: helper.orNull(),
   launcherVersion: launcher.orNull(),
+  helperWanted: HELPER_VERSION,
   // Without a launcher nothing could make the switch.
   capabilities: ACTIONS.filter((a) => a !== "update-node" || launcher.isSome()),
   update: comingIn(places).orNull(),

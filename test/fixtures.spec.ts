@@ -8,13 +8,27 @@ import {
   batchBytes,
   batchChallenge,
   batchIn,
+  healIn,
+  historyAnswerIn,
+  historyRequestIn,
+  inventoryIn,
   isHigh,
   orderIn,
   resultIn,
+  sampleIn,
   syncAnswerIn,
   syncRequestIn,
 } from "../src/contract"
-import { batches, orders, results, syncAnswers, syncRequests, waitingOrders } from "../src/fixtures"
+import {
+  batches,
+  historyAnswers,
+  historyRequests,
+  orders,
+  results,
+  syncAnswers,
+  syncRequests,
+  waitingOrders,
+} from "../src/fixtures"
 
 const ACTIONS = ["os-update", "reboot", "refresh-reading", "run-command", "run-command-root", "run-job", "update-node"]
 
@@ -49,5 +63,23 @@ describe("the fixtures", () => {
     expect(
       hostReadingIn(syncRequests.find((r) => r.reading !== null)!.reading, "box-a", 1_798_000_000_000).isRight(),
     ).toBe(true)
+  })
+  it.each(historyRequests)("have the bytes of a history, and what is good in it: $name", ({ bytes, ...good }) => {
+    const { epoch, samples, inventory, heal } = historyRequestIn(JSON.parse(bytes)).orThrow()
+    expect({
+      ...{ name: good.name, epoch, samples: samples.flatMap((s) => sampleIn(s).toOption().toArray()) },
+      inventory: inventory === null ? null : inventoryIn(inventory).orThrow(),
+      heal: heal === null ? null : healIn(heal).orThrow(),
+    }).toEqual(good)
+  })
+  it("have bytes of a history as a node of this version writes them, but for a bad one and a later one", () => {
+    const asWritten = historyRequests.filter(({ bytes, epoch, samples, inventory, heal }) => {
+      return JSON.stringify({ historyVersion: 1, epoch, samples, inventory, heal }) === bytes
+    })
+    expect(asWritten.map((h) => h.name)).toEqual(historyRequests.slice(0, 3).map((h) => h.name))
+  })
+  it.each(historyAnswers)("have the bytes of an answer to a history: $name", ({ bytes, answer }) => {
+    expect(historyAnswerIn(JSON.parse(bytes)).orThrow()).toEqual(answer)
+    expect(JSON.stringify(answer)).toBe(bytes)
   })
 })
