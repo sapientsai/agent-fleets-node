@@ -68,7 +68,9 @@ export const rootCommand = (text: string, more: object = {}): Order =>
 export const approveAll = (p: Places, jobs: Readonly<Record<string, JobFile>> = {}, word = "approve"): void => {
   mkdirSync(p.config, { recursive: true, mode: 0o700 })
   const lows = { "refresh-reading": "allow", "run-job": "allow" }
-  const highs = Object.fromEntries(["os-update", "reboot", "run-command", "run-command-root"].map((a) => [a, word]))
+  const highs = Object.fromEntries(
+    ["os-update", "reboot", "run-command", "run-command-root", "update-node"].map((a) => [a, word]),
+  )
   put(join(p.config, "policy.json"), JSON.stringify({ policyVersion: 1, actions: { ...lows, ...highs }, jobs }))
 }
 export const program = (path: string, text: string): void => {

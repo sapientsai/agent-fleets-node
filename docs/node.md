@@ -6,8 +6,8 @@ machine is. The hub is a program of your own that speaks `fleet-node/contract`: 
 - **Nothing calls the machine.** The node opens no port and needs no SSH key. Every exchange is a request that it makes itself.
 - **At first it allows nothing.** What a hub may ask is in a file on the machine, and no order can change that file.
 - **Whoever owns the hub can do all that this file allows.** So allow only what you would let that hub's owner do.
-- **Four actions need a person's approval as well:** a system update, a restart, and a command as you or as root. All four are off until
-  you turn them on. Without them, no command ever comes from the hub: it can name a job, and the command is in the file.
+- **Five actions need a person's approval as well:** a system update, a restart, a command as you or as root, and an update of `fleet-node`
+  itself. All five are off until you turn them on. Without them, no command ever comes from the hub: it can name a job, and the command is in the file.
 
 ## Join a hub
 
@@ -31,7 +31,7 @@ With each request the node sends its last reading of the hardware, the results t
 
 - its version, the version of Node, the system and the kind of processor,
 - which helper is there, if any, and whether an update of `fleet-node` is under way,
-- which actions this version can do. What it **may** do is in `policy.json`, and the hub is not told that.
+- which actions it can do. An update of `fleet-node` is one only when the launcher started it. What it **may** do is in `policy.json`, and the hub is not told that.
 
 ## Keep it running
 
@@ -104,7 +104,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 
 - **`refresh-reading`** takes a reading of the hardware now, and sends it at once.
 - **`run-job`** runs one of the `jobs`, by its name.
-- **Only the word `allow` allows.** Any other word, or none, denies that action. (Four more actions have a word of their own, below.) A key that isn't known, or a job that isn't
+- **Only the word `allow` allows.** Any other word, or none, denies that action. (Five more actions have a word of their own, below.) A key that isn't known, or a job that isn't
   right, denies everything, and `fleet-node status` says why.
 - **An action that this version doesn't know is ignored,** and the rest still counts. `fleet-node status` names it, so look there when
   you may have misspelled one.
@@ -113,13 +113,13 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 - **`cwd`** is a full path, and **`timeoutSec`** is 1 to 3600.
 - **No other user may own or change the file,** or everything is denied. `chmod 600` puts that right.
 
-## The four actions that a person approves
+## The five actions that a person approves
 
 An order for one of these is good only with the mark of an approval, which the hub adds after a passkey was tapped for it. In
 `policy.json` their word is `approve`, and not `allow`. With `allow` on one of them, the whole file is no good.
 
 ```json
-"actions": { "os-update": "approve", "reboot": "approve", "run-command": "approve", "run-command-root": "deny" }
+"actions": { "os-update": "approve", "reboot": "approve", "run-command": "approve", "run-command-root": "deny", "update-node": "approve" }
 ```
 
 | Action             | What it does                                                  | What it needs             |
@@ -128,6 +128,7 @@ An order for one of these is good only with the mark of an approval, which the h
 | `os-update`        | `apt-get update` and `apt-get upgrade`. It never restarts     | The helper, and two lines |
 | `reboot`           | Restarts the machine, one minute later                        | The helper, and two lines |
 | `run-command-root` | Runs a text in `/bin/sh` as root, for 10 minutes at most      | The helper, and a third   |
+| `update-node`      | Changes `fleet-node` to one newer version, by its exact hash  | The launcher              |
 
 ### What the tap protects, and what it doesn't
 
@@ -187,6 +188,29 @@ ada ALL=(root) NOPASSWD: /usr/local/libexec/fleet-node-helper run-root
 - **When the machine goes down before the result is written,** the hub shows the order as sent until the node is back. Then it shows it as
   failed: "the node stopped while it ran, and the machine may have restarted". It is never run again.
 
+## An update of `fleet-node`
+
+It needs the launcher, so first [keep it running](#keep-it-running). What a person approves is one exact version and the SHA-512 of its file.
+
+1. The node gets the file from npm, 20 MB and 60 seconds at most, and checks the hash. It follows no redirect. A file that is not the one that was approved is never unpacked.
+2. It unpacks that beside the version that runs, and checks that it is `fleet-node`, that version, and fits this Node and this launcher.
+3. It tells the hub that the new version waits, and ends. The launcher starts the new one, **on trial**.
+4. **The new version stays when the hub has taken a sync from it within 5 minutes and it takes orders.** The hub then hears that the order is done.
+5. **If not, the one before runs again,** and the hub hears why: "rolled back: no good sync came within 5 minutes".
+
+- **It also goes back at once** when the new version ends three times, can't be started, or when the launcher itself was started again during the
+  trial, as after a power cut.
+- **A hub that is away for all of the 5 minutes makes a good version go back too.** That is the safe side. Order it again.
+- **A version that was given up is not tried again** without a new approval.
+- **It is refused** for the version that runs or an older one, while another such update is under way, and when no launcher started the node.
+  To go to an older version, [do it by hand](#keep-it-running).
+- **An update waits until a job has ended.** While it gets the file, only `refresh-reading` is done.
+- **The version before is kept,** and older ones are taken away once the new one has proven itself.
+- **It never changes the launcher, the helper or the sudoers lines.** When a version needs a newer launcher, the order fails and says so. Then run
+  `npx fleet-node@<version> install` by hand, and restart the service.
+- **To get the file from elsewhere,** set `FLEET_NODE_REGISTRY` to the address of another registry in the service's environment. The hash still
+  has to be right.
+
 ## What happens to an order
 
 1. An order that the node knows already is skipped. The hub sends each one until it has a result, so this is not an error.
@@ -218,6 +242,8 @@ ada ALL=(root) NOPASSWD: /usr/local/libexec/fleet-node-helper run-root
 | `~/.local/lib/fleet-node/versions/`        | A folder for each version of the program                                     |
 | `~/.local/state/fleet-node/run.log`        | On macOS, what the node printed when launchd runs it                         |
 
+- **The launcher checks what it starts.** The folder of the program, `versions/`, the version's own folder and its `dist/cli.js` must be yours, be no
+  links, and be closed to writes by others, and so must `update.json`. If not, it says why and starts nothing.
 - **Nobody else may be able to change these folders.** `~/.config/fleet-node`, `~/.local/state/fleet-node` and its `claims/`, and
   `~/.local/lib/fleet-node` and its `versions/` must be real folders and not links, be yours, and be closed to writes by others. If not, `run` and `join` stop before they read, write or
   send anything, and say what to do. A running node doesn't check again until it is started again.

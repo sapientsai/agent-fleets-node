@@ -16,7 +16,7 @@ import {
 } from "../src/contract"
 import { batches, orders, results, syncAnswers, syncRequests, waitingOrders } from "../src/fixtures"
 
-const ACTIONS = ["os-update", "reboot", "refresh-reading", "run-command", "run-command-root", "run-job"]
+const ACTIONS = ["os-update", "reboot", "refresh-reading", "run-command", "run-command-root", "run-job", "update-node"]
 
 describe("the fixtures", () => {
   it("have one good order for each action", () => {
@@ -43,8 +43,11 @@ describe("the fixtures", () => {
     ])
   })
   it("have good sync messages, with a reading that the collector takes", () => {
-    expect(syncRequests.map((r) => syncRequestIn(r).isRight())).toEqual([true, true])
+    expect(syncRequests.map((r) => syncRequestIn(r).isRight())).toEqual(syncRequests.map(() => true))
+    expect(syncRequests.length).toBeGreaterThan(2)
     expect(syncAnswers.map((a) => syncAnswerIn(a).isRight())).toEqual([true, true, true])
-    expect(hostReadingIn(syncRequests.at(-1)!.reading, "box-a", 1_798_000_000_000).isRight()).toBe(true)
+    expect(
+      hostReadingIn(syncRequests.find((r) => r.reading !== null)!.reading, "box-a", 1_798_000_000_000).isRight(),
+    ).toBe(true)
   })
 })

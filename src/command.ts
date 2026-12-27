@@ -14,7 +14,7 @@ import { folderFault } from "./folders"
 import { HELPER_HINTS, helperText, sudoersHints, sudoersText } from "./helper"
 import { ask } from "./hub"
 import { install, launcherPath } from "./install"
-import { LAUNCHER_ENV, nodePath } from "./launcher"
+import { HEALTHY, LAUNCHER_ENV, nodePath, SETTLED } from "./launcher"
 import { log } from "./log"
 import { type NodeStatus, runNode, statusPath } from "./node"
 import { loadOutbox } from "./outbox"
@@ -124,7 +124,12 @@ const run = async (places: Places): Promise<number> => {
   const reader = readerFor(process.platform)
   const gpu = gpuReader()
   await runNode({
-    ...{ places, launcher, stop: stop.signal },
+    ...{ places, launcher, stop: stop.signal, leave: end },
+    // The callback keeps a channel that has just closed from being an error.
+    confirm: () => void process.send?.(HEALTHY, undefined, undefined, () => undefined),
+    onSettled: (go) => {
+      if (launcher.isSome()) process.on("message", (said) => (said === SETTLED ? go() : undefined))
+    },
     read: (host) => take(reader, gpu.next, host, process.platform),
   })
   // An open channel would keep this program from its end. One that is no launcher's is left alone.

@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-import { type Either, Left, List, Option, Right, Try } from "functype"
+import { type Either, Left, List, Option, Right, Set, Try } from "functype"
 
 import { PROGRAM_VERSION } from "./about"
 import { because, createOwn, makeOwnDir, type Places, replaceOwn, replaceText, settleDir, versionsDir } from "./files"
@@ -42,27 +42,40 @@ const packageOf = (program: string): Either<Error, string> =>
         : Left(new Error("this program is not in a whole fleet-node package, so there is nothing to install")),
     )
 
-/** Only what it needs to run, and its license. A folder of that name that is there is replaced, which mends a broken one. */
-const putVersion = (places: Places, from: string): Either<Error, void> =>
+/**
+ * Puts these files of a package in the folder of its version, and on the disk. A folder of that name that is there is replaced, which
+ * mends a broken one. The files are read first, since this program may be the one in that folder.
+ */
+export const putVersion = (
+  places: Places,
+  version: string,
+  from: string,
+  files: ReadonlyArray<string>,
+): Either<Error, void> =>
   Try(() => {
     const versions = versionsDir(places)
-    const [to, draft] = [join(versions, PROGRAM_VERSION), join(versions, `.${PROGRAM_VERSION}.${process.pid}.tmp`)]
-    // Read first, since this program may be the one in that folder.
-    const files = List.of("package.json", "LICENSE")
-      .concat(List(readdirSync(join(from, "dist"))).map((f) => join("dist", f)))
-      .map((f) => [f, readFileSync(join(from, f), "utf8")] as const)
+    const [to, draft] = [join(versions, version), join(versions, `.${version}.${process.pid}.tmp`)]
+    const texts = files.map((f) => [f, readFileSync(join(from, f))] as const)
+    const folders = Set(files.map((f) => dirname(join(draft, f))).concat(draft)).toArray()
     try {
-      makeOwnDir(join(draft, "dist"))
-      files.forEach(([f, text]) => writeFileSync(join(draft, f), text, { mode: 0o600, flag: "wx", flush: true }))
-      settleDir(join(draft, "dist"))
-      settleDir(draft)
+      rmSync(draft, { recursive: true, force: true })
+      folders.forEach(makeOwnDir)
+      texts.forEach(([f, bytes]) => writeFileSync(join(draft, f), bytes, { mode: 0o600, flag: "wx", flush: true }))
+      folders.forEach(settleDir)
       rmSync(to, { recursive: true, force: true })
       renameSync(draft, to)
       settleDir(versions)
     } finally {
       rmSync(draft, { recursive: true, force: true })
     }
-  }).toEither(failed(`${PROGRAM_VERSION} can't be put in its folder`))
+  }).toEither(failed(`${version} can't be put in its folder`))
+/** Only what it needs to run, and its license. */
+const putThis = (places: Places, from: string): Either<Error, void> =>
+  Try(() => readdirSync(join(from, "dist")).map((f) => join("dist", f)))
+    .toEither(failed("the package of this program can't be read"))
+    .flatMap((dist) =>
+      putVersion(places, PROGRAM_VERSION, from, List.of("package.json", "LICENSE").toArray().concat(dist)),
+    )
 
 /** Whether it was written. One of the same number or a newer one stays. */
 const putLauncher = (places: Places, from: string): Either<Error, boolean> =>
@@ -102,7 +115,7 @@ const currentAfter = (places: Places): Either<Error, string> =>
 export const install = (places: Places, program: string, isCurrent: boolean): Either<Error, ReadonlyArray<string>> => {
   const hadOne = existsSync(launcherPath(places))
   return packageOf(program).flatMap((from) =>
-    putVersion(places, from)
+    putThis(places, from)
       .flatMap(() => putLauncher(places, from))
       .flatMap((isNew) =>
         (isCurrent ? setCurrent(places).map(() => PROGRAM_VERSION) : currentAfter(places)).map((current) => [

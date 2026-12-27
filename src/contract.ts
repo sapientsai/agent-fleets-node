@@ -6,7 +6,9 @@
  * - `SyncRequest` and `SyncAnswer` are envelopes. What they carry is `unknown` until it is checked by itself, so that one bad
  *   reading, result or order can't hold up the others.
  * - Whether an order is for this machine, still in time and allowed is for the node to say, not for this file.
- * - Four actions can change a machine for good. An order for one of them is only good with the mark of a person's approval, which
+ * - A sync and a result may have keys that this version doesn't know. They are left out, so that a newer side can say more. An
+ *   order, a batch and a join may not: what a person approved, or what lets a machine in, must be known whole.
+ * - Five actions can change a machine for good. An order for one of them is only good with the mark of a person's approval, which
  *   the hub adds once a passkey has signed the batch that the order is in.
  */
 import { Buffer } from "node:buffer"
@@ -18,7 +20,10 @@ import { type Either, Left, List, Map, None, Option, Right, Set, type Wire } fro
 export const ACTION_VERSION = 1
 export const SYNC_VERSION = 1
 export const JOIN_VERSION = 1
-export const BATCH_VERSION = 1
+/** 2 since what is signed names the args of every action. */
+export const BATCH_VERSION = 2
+/** Of all that a node and a hub say to each other. A hub works with a node that is one behind it or one ahead. */
+export const CONTRACT = 1
 /** The most results that one sync brings, and the most orders that one answer does. */
 export const MOST_AT_ONCE = 32
 /** Of a request's body, as it is sent. */
@@ -34,15 +39,34 @@ export const OS_UPDATE_MOST_MS = 60 * 60_000
 export const RUN_COMMAND_MOST_MS = 10 * 60_000
 const MOST_REASON = 200
 const MOST_READING_ANSWER = 500
+const MOST_CAPABILITIES = 32
+const MOST_NODE_VERSION = 64
 
 export const JOB = /^[a-z0-9][a-z0-9-]{0,62}$/
+/** Of any action, also one that this version doesn't know. */
+const ACTION_NAME = /^[a-z][a-z0-9-]{0,62}$/
 export const PASSKEY = /^[a-z0-9][a-z0-9-]{0,31}$/
 /** In small letters only: the id is what tells an order that was seen before, and names a file on the node. */
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 /** 32 random bytes in hex. In base64url it could start with a dash, and a command line would take it for an option. */
 const SECRET = /^[0-9a-f]{64}$/
+/**
+ * One exact version, such as `1.2.3` or `1.2.3-next.0`: no range, no tag and no build. It names a folder on the node, so it is in
+ * small letters only, because some disks take `A` and `a` for the same. Each number is short enough to be compared as one.
+ */
+const NUMBER = "(?:0|[1-9][0-9]{0,14})"
+const PART = `(?:${NUMBER}|[0-9]*[a-z-][0-9a-z-]*)`
+const PROGRAM_VERSION = new RegExp(`^${NUMBER}(?:\\.${NUMBER}){2}(?:-${PART}(?:\\.${PART})*)?$`)
+const MOST_PROGRAM_VERSION = 64
+export const isProgramVersion = (v: unknown): v is string =>
+  typeof v === "string" && v.length <= MOST_PROGRAM_VERSION && PROGRAM_VERSION.test(v)
+/** The SHA-512 of the package, as npm writes it. The last letter has only 2 bits to say, so there is one spelling of each. */
+const INTEGRITY = /^sha512-[A-Za-z0-9+/]{85}[AQgw]==$/
 
 type NoArgs = Readonly<Record<string, never>>
+type TextArgs = { readonly text: string }
+/** Which `fleet-node` to change to. The hash is of the very file, so it doesn't matter who hands it over. */
+export type UpdateArgs = { readonly version: string; readonly integrity: string }
 type OrderOf<Action extends string, Args> = {
   readonly actionVersion: typeof ACTION_VERSION
   readonly id: string
@@ -60,8 +84,9 @@ export type Approval = { readonly batch: string; readonly at: number; readonly p
 export type WaitingOrder =
   | OrderOf<"os-update", NoArgs>
   | OrderOf<"reboot", NoArgs>
-  | OrderOf<"run-command", { readonly text: string }>
-  | OrderOf<"run-command-root", { readonly text: string }>
+  | OrderOf<"run-command", TextArgs>
+  | OrderOf<"run-command-root", TextArgs>
+  | OrderOf<"update-node", UpdateArgs>
 export type HighAction = WaitingOrder["action"]
 export type Order =
   | OrderOf<"refresh-reading", NoArgs>
@@ -95,12 +120,29 @@ export type OrderResult = Wire<{
   readonly tail: string | null
 }>
 
+/** What a node says of itself. The hub shows it, and goes by it to know what the node can do. Nobody signs it. */
+export type NodeInfo = Wire<{
+  /** Of the `fleet-node` that runs. */
+  readonly programVersion: string
+  readonly contract: number
+  readonly runtime: { readonly node: string; readonly platform: string; readonly arch: string }
+  /** Null with no root helper. */
+  readonly helperVersion: number | null
+  /** Null when the launcher did not start it. */
+  readonly launcherVersion: number | null
+  /** The actions that this program can do, whatever its policy says. A newer one may name some that the hub doesn't know. */
+  readonly capabilities: ReadonlyArray<string>
+  /** A version that waits for the switch, or that has yet to prove itself. */
+  readonly update: { readonly state: "staged" | "trial"; readonly version: string } | null
+}>
 export type SyncRequest = {
   readonly syncVersion: typeof SYNC_VERSION
   /** For `hostReadingIn`, with the name that the node joined under. Null when it has none. */
   readonly reading: unknown
   /** For `resultIn`, each by itself. */
   readonly results: ReadonlyArray<unknown>
+  /** For `nodeInfoIn`. An earlier node doesn't send it. */
+  readonly node?: unknown
 }
 export type SyncAnswer = {
   readonly reading: "kept" | "none" | `refused: ${string}`
@@ -134,9 +176,11 @@ const orNull =
 const anything: Check = () => []
 const upTo = (most: number, what: string): Check =>
   checkIf((v) => Array.isArray(v) && v.length <= most, `a list of at most ${most} ${what}`)
-/** Every key must be there, and no other. A key that isn't known is not told, since it can hold anything. */
-const object =
-  (keys: Readonly<Record<string, Check>>): Check =>
+type Keys = Readonly<Record<string, Check>>
+/** Every key must be there. What becomes of one that isn't known is for `others` to say. */
+const objectWith =
+  (others: (name: string) => ReadonlyArray<string>) =>
+  (keys: Keys): Check =>
   (v, at) => {
     const name = at === "" ? "it" : at
     if (!isObject(v)) return [`${name} must be an object`]
@@ -146,12 +190,16 @@ const object =
       ...Object.keys(keys).flatMap((k) => (Object.hasOwn(v, k) ? [] : [`${inside(k)} is not there`])),
       ...Object.entries(v).flatMap(([k, x]) =>
         known.get(k).fold(
-          () => [`${name} has a key that version 1 doesn't know`],
+          () => others(name),
           (check) => check(x, inside(k)),
         ),
       ),
     ]
   }
+/** No other key may be there. It is not told which one is, since it can hold anything. */
+const object = objectWith((name) => [`${name} has a key that isn't known`])
+/** Other keys may be there. `known` leaves them out. */
+const open = objectWith(() => [])
 
 const isId = (v: unknown): v is string => typeof v === "string" && ID.test(v)
 const id = checkIf(isId, "a UUID in small letters")
@@ -175,9 +223,17 @@ const textArgs = object({
     `a text of 1 to ${MOST_TEXT_BYTES} bytes, with no control characters or others that can't be seen`,
   ),
 })
+const programVersion = checkIf(
+  isProgramVersion,
+  `one exact version, such as 1.2.3 or 1.2.3-next.0, of at most ${MOST_PROGRAM_VERSION} characters`,
+)
+const updateArgs = object({
+  version: programVersion,
+  integrity: matches(INTEGRITY, '"sha512-" and the 88 characters of a SHA-512 in base64'),
+})
 const HIGH: Readonly<Record<HighAction, Check>> = {
   ...{ "os-update": object({}), reboot: object({}) },
-  ...{ "run-command": textArgs, "run-command-root": textArgs },
+  ...{ "run-command": textArgs, "run-command-root": textArgs, "update-node": updateArgs },
 }
 const ARGS: Readonly<Record<Action, Check>> = {
   "refresh-reading": object({}),
@@ -206,7 +262,7 @@ const batchShape = object({
     `a list of 1 to ${MOST_BATCH} orders`,
   ),
 })
-const resultShape = object({
+const resultKeys: Keys = {
   id,
   state: checkIf((v) => v === "done" || v === "failed" || v === "refused", '"done", "failed" or "refused"'),
   ...{ why: orNull(line(MOST_REASON)), exitCode: orNull(whole), startedAt: orNull(whole), endedAt: whole },
@@ -216,17 +272,32 @@ const resultShape = object({
       `a text of at most ${MOST_TAIL_BYTES} bytes`,
     ),
   ),
-})
-const syncRequestShape = object({
+}
+const syncRequestKeys: Keys = {
   ...{ syncVersion: version(SYNC_VERSION), reading: anything, results: upTo(MOST_AT_ONCE, "results") },
-})
-const syncAnswerShape = object({
+}
+const NAME = matches(/^[a-z0-9_]{1,32}$/, "a name in small letters")
+const runtimeKeys: Keys = { node: line(MOST_NODE_VERSION), platform: NAME, arch: NAME }
+const updateKeys: Keys = {
+  state: checkIf((v) => v === "staged" || v === "trial", '"staged" or "trial"'),
+  version: programVersion,
+}
+const nodeKeys: Keys = {
+  ...{ programVersion, contract: whole, runtime: open(runtimeKeys) },
+  ...{ helperVersion: orNull(whole), launcherVersion: orNull(whole), update: orNull(open(updateKeys)) },
+  capabilities: checkIf(
+    (v) =>
+      Array.isArray(v) && v.length <= MOST_CAPABILITIES && v.every((a) => typeof a === "string" && ACTION_NAME.test(a)),
+    `a list of at most ${MOST_CAPABILITIES} names of actions`,
+  ),
+}
+const syncAnswerKeys: Keys = {
   reading: checkIf(
     (v) => v === "kept" || v === "none" || (isLine(v, MOST_READING_ANSWER) && /^refused: ./.test(v)),
     '"kept", "none" or "refused: " and why',
   ),
   orders: upTo(MOST_AT_ONCE, "orders"),
-})
+}
 const joinRequestShape = object({ joinVersion: version(JOIN_VERSION), token: secret, host })
 const joinAnswerShape = object({ credential: secret })
 
@@ -281,18 +352,54 @@ const checked =
         ([key, n]) => Left<Error, T>(new Error(`${key} is not ${n}`)),
       )
 
+/** The same without the keys that aren't known, so that nothing which was never checked is kept or passed on. */
+const known =
+  <T extends object>(keys: Keys) =>
+  (v: T): T =>
+    Object.fromEntries(Object.entries(v).filter(([k]) => Object.hasOwn(keys, k))) as T
+
 export const orderIn = checked<Order>(orderShape, orderSense, ["actionVersion", ACTION_VERSION])
 export const batchIn = checked<Batch>(batchShape, batchSense, ["batchVersion", BATCH_VERSION])
-export const resultIn = checked<OrderResult>(resultShape, resultSense)
-/** Only the envelope. The reading and each result still have to be checked. */
-export const syncRequestIn = checked<SyncRequest>(syncRequestShape, undefined, ["syncVersion", SYNC_VERSION])
+export const resultIn = (v: unknown): Either<Error, OrderResult> =>
+  checked<OrderResult>(open(resultKeys), resultSense)(v).map(known(resultKeys))
+/** Only the envelope. The reading, each result and what the node says of itself still have to be checked. */
+export const syncRequestIn = (v: unknown): Either<Error, SyncRequest> =>
+  checked<SyncRequest>(open(syncRequestKeys), undefined, ["syncVersion", SYNC_VERSION])(v).map(
+    known({ ...syncRequestKeys, node: anything }),
+  )
+export const nodeInfoIn = (v: unknown): Either<Error, NodeInfo> =>
+  checked<NodeInfo>(open(nodeKeys))(v)
+    .map(known(nodeKeys))
+    .map((n) => ({
+      ...{ ...n, runtime: known<NodeInfo["runtime"]>(runtimeKeys)(n.runtime) },
+      update: n.update === null ? null : known<NonNullable<NodeInfo["update"]>>(updateKeys)(n.update),
+    }))
+/** Whether a hub of this version can give orders to a node of that one. */
+export const isNear = (contract: number): boolean => Math.abs(contract - CONTRACT) <= 1
 /** Only the envelope. Each order still has to be checked. */
-export const syncAnswerIn = checked<SyncAnswer>(syncAnswerShape)
+export const syncAnswerIn = (v: unknown): Either<Error, SyncAnswer> =>
+  checked<SyncAnswer>(open(syncAnswerKeys))(v).map(known(syncAnswerKeys))
 export const joinRequestIn = checked<JoinRequest>(joinRequestShape, undefined, ["joinVersion", JOIN_VERSION])
 export const joinAnswerIn = checked<JoinAnswer>(joinAnswerShape)
 /** The id of what may be a bad order or result, so that it can still be answered or told of. None when that is bad too. */
 export const idIn = (v: unknown): Option<string> => (isObject(v) && isId(v.id) ? Option(v.id) : None())
 
+/**
+ * The args of an order as they are signed, and so all that a page has to show. Every action is named here and there is no other
+ * way out, so a new one doesn't compile until it says what is signed.
+ */
+export const signedArgs = (o: WaitingOrder): NoArgs | TextArgs | UpdateArgs => {
+  switch (o.action) {
+    case "os-update":
+    case "reboot":
+      return {}
+    case "run-command":
+    case "run-command-root":
+      return { text: o.args.text }
+    case "update-node":
+      return { version: o.args.version, integrity: o.args.integrity }
+  }
+}
 /**
  * What a passkey signs for: always the same bytes for the same batch. Each key is named here, in this order, so a key that is
  * added to an order later, such as its approval, doesn't change them. This form can't change without a new `batchVersion`.
@@ -306,7 +413,7 @@ export const batchBytes = ({ batchVersion, id: batch, nonce, expiresAt, orders }
         .toSorted((a, b) => (a.id < b.id ? -1 : 1))
         .map((o) => ({
           ...{ actionVersion: o.actionVersion, id: o.id, target: o.target, action: o.action },
-          args: "text" in o.args ? { text: o.args.text } : {},
+          args: signedArgs(o),
           ...{ issuedAt: o.issuedAt, expiresAt: o.expiresAt },
         })),
     }),

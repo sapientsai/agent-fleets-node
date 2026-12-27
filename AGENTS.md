@@ -12,8 +12,9 @@ This file guides coding agents, and people, who work in this repository.
 - `src/node.ts` is the node itself: it syncs, and takes and settles orders. `src/hub.ts` makes the requests.
 - `src/policy.ts` says what is allowed. `src/audit.ts` and `src/outbox.ts` keep what was done, and what the hub doesn't know yet.
 - `src/job.ts` runs a job or a command. `src/root.ts` asks `sudo` for the helper, whose text is in `src/helper.ts`.
-- `src/about.ts` is what the node tells of itself with each sync. `src/pointer.ts` reads `update.json`.
-- `src/launcher.ts` keeps one version of the program running, and `src/launch.ts` starts it. `src/install.ts` puts both on the machine.
+- `src/about.ts` is what the node tells of itself with each sync. `src/pointer.ts` reads `update.json`, and asks for a switch there.
+- `src/stage.ts` gets a new version, checks it and puts it in its folder. `src/version.ts` says which of two versions comes first.
+- `src/launcher.ts` keeps one version of the program running, and tries out a new one, and `src/launch.ts` starts it. `src/install.ts` puts both on the machine.
 - `src/files.ts` and `src/folders.ts` say which files can be trusted. `src/units.ts` is the text of the systemd and launchd files.
 
 ## Checks
@@ -57,6 +58,9 @@ It is the one part that no update replaces, so an old one must go on working wit
 
 - **It asks for nothing but Node,** and imports no other file of `src`. Keep it small.
 - **What the two agree on never changes:** the launcher runs `versions/<version>/dist/cli.js run` with a message channel, and gives its number in `FLEET_NODE_LAUNCHER`. The program stops itself when the channel closes.
+- **So do the words of an update:** the keys of `update.json`, `healthy` from a program on trial once it works, and `settled` from the launcher once
+  `last` says how the update ended. The program writes only `pending`, and then ends. All the rest is the launcher's.
+- **A new version is kept only when `isHealthy` in `src/node.ts` says so.** Whatever else a working version must show goes in there.
 - **Raise `LAUNCHER_VERSION` when it does something else.** A test holds the hash of its source. `install` replaces only a launcher with a lower number.
 - **`fleetNode.launcher` in `package.json`** is the lowest number that this version of the program can work with.
 
@@ -71,7 +75,7 @@ An update can be rolled back, and then an older version reads what a newer one w
 - **A version on trial writes only what 0.1.0 can read.** It may write a newer form once it is confirmed, and not before.
 - **A release may read a new form. Only the next release may write it,** so that one step back by hand is safe too.
 - **Readers let be what they don't know:** events in `audit.jsonl`, keys in `node.json` and `update.json`, and actions in `policy.json`. What is broken is still a fault.
-- `test/formats.spec.ts` holds each file as 0.1.0 writes it. When it fails, you changed a form: follow the rules above, and don't just change the test.
+- `test/formats.spec.ts` holds each file as 0.1.0 writes it, also by a version on trial. When it fails, you changed a form: follow the rules above, and don't just change the test.
 - **Changing the text of the helper raises `HELPER_VERSION`.** A test holds its hash.
 
 ## Code
@@ -88,6 +92,8 @@ An update can be rolled back, and then an older version reads what a newer one w
 - They are in `test/*.spec.ts`, and use Vitest.
 - **Every name, path and output in a test is made up,** such as `box-a` or `hub.example`.
 - Tests write only in a folder from `tempHome()` in `test/fixture.ts`, and give a program that they start a home folder of its own.
+- **An update is tested with a registry on this machine,** from `test/registry.ts`. `test/switch.spec.ts` runs whole ones, with the program as it is
+  built. `test/quick-launch.ts` is the launcher with shorter times.
 - **No test calls the real `sudo`, helper, `systemctl`, `launchctl` or npm.** `fakeRoot()` stands in for the first three.
 - A test that needs one system says so with `it.runIf`, and passes on the others.
 - Break the code on purpose once, and see the new test fail.

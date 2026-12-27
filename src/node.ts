@@ -10,7 +10,7 @@ import { setTimeout as wait } from "node:timers/promises"
 import type { HostReading } from "fleet-collector"
 import { type Either, List, Map, None, Option, Ref, Set, type Wire } from "functype"
 
-import { type About, aboutNode } from "./about"
+import { aboutNode, PROGRAM_VERSION } from "./about"
 import { append, type Approved, type AuditLine, claim, claims, dropOldClaims, isHeld, readAudit } from "./audit"
 import { loadConfig, type NodeConfig } from "./config"
 import {
@@ -18,24 +18,29 @@ import {
   isHigh,
   MOST_AT_ONCE,
   MOST_BODY_BYTES,
+  type NodeInfo,
   type Order,
   orderIn,
   type OrderResult,
   OS_UPDATE_MOST_MS,
   RUN_COMMAND_MOST_MS,
+  signedArgs,
   SYNC_VERSION,
   type SyncAnswer,
   syncAnswerIn,
 } from "./contract"
 import { type Places, replaceOwn } from "./files"
 import type { Verb } from "./helper"
-import { ask } from "./hub"
+import { ask, LIMIT_MS } from "./hub"
 import { type Ended, runJob } from "./job"
 import { log } from "./log"
 import { loadOutbox, saveOutbox } from "./outbox"
+import { askForSwitch, loadPointer, type Pointer } from "./pointer"
 import { type Job, loadPolicy, mayDo, type Policy } from "./policy"
 import { helperVersion, isUpdating, ROOT_TOOLS, rootFault, type RootTools, runRoot } from "./root"
+import { FETCH_MS, keepOnly, stage } from "./stage"
 import { forgetUpdate, noteUpdate, updateNoted } from "./updating"
+import { compareVersions } from "./version"
 
 export const SYNC_EVERY_MS = 10_000
 const MOST_WHY = 200
@@ -48,10 +53,14 @@ export type Limits = {
   readonly rebootMs: number
   /** How long nothing starts once a restart was asked for. It comes after a minute, unless somebody calls it off. */
   readonly quietMs: number
+  /** To get a new version of this program. */
+  readonly fetchMs: number
+  /** For the one request that says that a new version waits. */
+  readonly stagedMs: number
 }
 const LIMITS: Limits = {
   ...{ updateMs: OS_UPDATE_MOST_MS, commandMs: RUN_COMMAND_MOST_MS, graceMs: 30_000 },
-  ...{ rebootMs: 30_000, quietMs: 5 * 60_000 },
+  ...{ rebootMs: 30_000, quietMs: 5 * 60_000, fetchMs: FETCH_MS, stagedMs: 10_000 },
 }
 
 export type NodeStatus = Wire<{
@@ -74,6 +83,10 @@ export type NodeOptions = {
   readonly stop?: AbortSignal
   /** The number of the launcher that started this program, if one did. */
   readonly launcher?: Option<number>
+  /** Tells the launcher that this program works. Called after each good sync while it is on trial. */
+  readonly confirm?: () => void
+  /** Ends this program, so that the launcher makes the switch. */
+  readonly leave?: () => void
   /** Given only by tests, and so are the limits. */
   readonly tools?: RootTools
   readonly limits?: Partial<Limits>
@@ -86,6 +99,8 @@ export type FleetNode = {
    * never be updated again. Whatever else must hold for that comes in here.
    */
   readonly isHealthy: () => boolean
+  /** Tells the hub how the last update of this program ended, once. For when the launcher says that it has. */
+  readonly settleUpdate: () => void
   /** Ends a job that runs, and writes down what came of it. What belongs to root goes on. */
   readonly close: () => Promise<void>
 }
@@ -94,7 +109,7 @@ export type FleetNode = {
 export const bodyFrom = (
   reading: Option<HostReading>,
   waiting: ReadonlyArray<OrderResult>,
-  about: About,
+  about: NodeInfo,
 ): { readonly body: string; readonly sent: ReadonlyArray<string> } => {
   const text = (results: ReadonlyArray<OrderResult>): string =>
     JSON.stringify({ syncVersion: SYNC_VERSION, node: about, reading: reading.orNull(), results })
@@ -122,6 +137,8 @@ export const openNode = ({
   now = Date.now,
   stop,
   launcher = None(),
+  confirm = () => undefined,
+  leave = () => undefined,
   tools = ROOT_TOOLS,
   limits: given,
 }: NodeOptions): FleetNode => {
@@ -145,6 +162,8 @@ export const openNode = ({
   /** Whether another process of this node had an order when this one looked. */
   const othersHold = Ref(false)
   const isStopping = Ref(false)
+  /** A new version waits, and this one is about to end. */
+  const isLeaving = Ref(false)
   const wasHeard = Ref(false)
   const isHealthy = (): boolean => wasHeard.get() && ordersOff.get().isNone()
 
@@ -177,6 +196,28 @@ export const openNode = ({
     ...{ id, state, why: why.slice(0, MOST_WHY), exitCode: null, startedAt: null, endedAt: now(), tail: null },
   })
 
+  const pointerNow = (): Option<Pointer> => loadPointer(places).toOption()
+  /** What `update.json` says of the last update, when the hub was not told yet. Only the version that ends up running gets here. */
+  const settleUpdate = (): void =>
+    pointerNow().forEach(({ current, previous, last }) => {
+      last
+        .filter(({ id }) => !isTold(id))
+        .forEach(({ id, outcome, why, at }) => {
+          const startedAt = readAudit(places)
+            .toOption()
+            .flatMap((lines) => Option(lines.find((l) => l.event === "taken" && l.id === id)))
+            .map((l) => l.at)
+            .getOrElse(() => at)
+          known.set(known.get().add(id))
+          if (outcome === "done")
+            keepOnly(places, List.of(PROGRAM_VERSION, current).concat(previous.toList()).toArray())
+          finish(
+            outcome === "done"
+              ? { ...{ id, state: "done", why: null, exitCode: null, startedAt }, endedAt: now(), tail: null }
+              : settled(id, "failed", `rolled back: ${why.getOrElse(() => "no reason was given")}`),
+          )
+        })
+    })
   /** What was taken and never settled, by a process that is gone. It never runs again, and the hub is told. */
   const settleLeft = (): void =>
     readAudit(places).fold(
@@ -187,8 +228,16 @@ export const openNode = ({
         const seen = Set(taken.map((l) => l.id)).union(Set(claims(places)))
         known.set(known.get().union(seen).union(done))
         const update = updateNoted(places).flatMap((u) => u.id)
-        // An update is told of when it has ended, and not before.
-        const open = seen.toArray().filter((id) => !done.has(id) && !mine.get().has(id) && !update.contains(id))
+        // An update is told of when it has ended, and not before. One of this program is told of by the version that ends up running.
+        const own = pointerNow()
+        const later = Set(
+          update
+            .toArray()
+            .concat(own.flatMap((p) => p.pending.map((c) => c.id)).toArray())
+            .concat(own.flatMap((p) => p.trial.map((c) => c.id)).toArray())
+            .concat(own.flatMap((p) => p.last.map((c) => c.id)).toArray()),
+        )
+        const open = seen.toArray().filter((id) => !done.has(id) && !mine.get().has(id) && !later.has(id))
         const [held, left] = [
           open.filter((id) => isHeld(places, id, now())),
           open.filter((id) => !isHeld(places, id, now())),
@@ -216,6 +265,7 @@ export const openNode = ({
         (e) => turnOff(e.message),
         (results) => {
           outbox.set(List(results))
+          settleUpdate()
           settleLeft()
         },
       )
@@ -253,10 +303,10 @@ export const openNode = ({
   /** Whether it may go on: it is this process's, and it is written down. */
   const begins = (order: Order, job: Option<string>): boolean => {
     const more: Partial<Approved> = isHigh(order.action) && "approval" in order ? { approval: order.approval } : {}
-    const text = "text" in order.args ? { text: order.args.text } : {}
+    const args = order.action === "refresh-reading" || order.action === "run-job" ? {} : signedArgs(order)
     return (
       takes(order.id) &&
-      write({ event: "taken", id: order.id, action: order.action, job: job.orNull(), ...more, ...text, at: now() })
+      write({ event: "taken", id: order.id, action: order.action, job: job.orNull(), ...more, ...args, at: now() })
     )
   }
   /** Goes on beside the syncs. */
@@ -322,6 +372,49 @@ export const openNode = ({
     // The hub should hear of it while there is time.
     return { isDue: true, reading: None() }
   }
+  /** Why this program can't be changed to that version, if it can't. */
+  const updateFault = (version: string): Option<string> => {
+    if (launcher.isNone()) return Option("no launcher started this program, so nothing could make the switch")
+    if (compareVersions(version, PROGRAM_VERSION) <= 0)
+      return Option(`it runs ${PROGRAM_VERSION}, and only a newer version is taken`)
+    return loadPointer(places).fold(
+      (e) => Option(e.message),
+      ({ pending, trial }) =>
+        pending
+          .map((p) => p.version)
+          .orElse(() => trial.map((t) => t.version))
+          .map((v) => `an update to ${v} is under way`),
+    )
+  }
+  /** Goes on beside the syncs. When the new version is in its folder, this program tells the hub so, and ends. */
+  const updateSelf = (order: Order & { readonly action: "update-node" }, number: number): void => {
+    if (!begins(order, None())) return
+    const { id, args } = order
+    const cut = new AbortController()
+    const staged = stage({ places, args, launcher: number, stop: cut.signal, fetchMs: limits.fetchMs })
+    const over = staged.then(async (made) => {
+      // From here on no order is taken, or it would be cut off by the switch.
+      isLeaving.set(true)
+      const asked = made.flatMap(() => askForSwitch(places, { version: args.version, id }))
+      if (asked.isLeft()) {
+        isLeaving.set(false)
+        const why = cut.signal.aborted ? "the node was stopped before the new version was ready" : asked.value.message
+        finish(settled(id, "failed", why))
+        running.set(None())
+        return
+      }
+      log.info(`fleet-node ${args.version} is ready, and this one ends for the switch`)
+      await tellStaged()
+      leave()
+    })
+    running.set(Option({ stop: () => cut.abort(), settled: over }))
+  }
+  /** One try. The switch doesn't wait for a hub that is away. */
+  const tellStaged = (): Promise<void> =>
+    loadConfig(places).foldAsync(
+      () => Promise.resolve(),
+      async (config) => exchange(config, await readingOf(config.host), limits.stagedMs),
+    )
   /** What needs a person's approval. The contract let no order through without it. */
   const approved = async (order: Extract<Order, { readonly approval: unknown }>): Promise<Soon> => {
     if (order.action === "run-command") {
@@ -333,6 +426,13 @@ export const openNode = ({
         timeoutSec: limits.commandMs / 1000,
       }
       run(order, None(), job)
+      return LATER
+    }
+    if (order.action === "update-node") {
+      updateFault(order.args.version).fold(
+        () => launcher.forEach((number) => updateSelf(order, number)),
+        (why) => refuse(order.id, why),
+      )
       return LATER
     }
     const verb: Verb = order.action === "run-command-root" ? "run-root" : order.action
@@ -431,7 +531,8 @@ export const openNode = ({
       return { isDue: so.isDue || more.isDue, reading: more.reading.orElse(() => so.reading) }
     }, Promise.resolve(LATER))
   }
-  const mayGoOn = (id: string): boolean => ordersOff.get().isNone() && !isStopping.get() && !known.get().has(id)
+  const mayGoOn = (id: string): boolean =>
+    ordersOff.get().isNone() && !isStopping.get() && !isLeaving.get() && !known.get().has(id)
 
   const readingOf = (host: string): Promise<Option<HostReading>> =>
     read(host).then(
@@ -451,9 +552,13 @@ export const openNode = ({
     )
     if (lastWhy.getAndSet(why).orNull() !== why.orNull()) log.info(why.getOrElse(() => "the hub answers"))
   }
-  const exchange = async ({ hub, host, credential }: NodeConfig, reading: Option<HostReading>): Promise<void> => {
+  const exchange = async (
+    { hub, host, credential }: NodeConfig,
+    reading: Option<HostReading>,
+    limitMs = LIMIT_MS,
+  ): Promise<void> => {
     const { body, sent } = bodyFrom(reading, outbox.get().toArray(), aboutNode(places, helperVersion(tools), launcher))
-    const said = await ask({ hub, path: "v1/sync", body, credential: Option(credential), stop })
+    const said = await ask({ hub, path: "v1/sync", body, credential: Option(credential), stop, limitMs })
     const answer: Either<Error, SyncAnswer> = said.flatMap((v) =>
       syncAnswerIn(v).mapLeft((e) => new Error(`the hub's answer is no good: ${e.message}`)),
     )
@@ -480,6 +585,7 @@ export const openNode = ({
     if (config.isLeft()) return note(Option(config.value.message), None())
     const { value } = config
     await exchange(value, await readingOf(value.host))
+    if (isHealthy() && pointerNow().exists((p) => p.trial.exists((t) => t.version === PROGRAM_VERSION))) confirm()
   }
   const close = async (): Promise<void> => {
     isStopping.set(true)
@@ -495,7 +601,7 @@ export const openNode = ({
   start()
   void policyNow()
   stop?.addEventListener("abort", () => isStopping.set(true), { once: true })
-  return { sync, isHealthy, close }
+  return { sync, isHealthy, settleUpdate, close }
 }
 
 async function* turns(everyMs: number, stop: AbortSignal): AsyncGenerator<void, void, void> {
@@ -508,9 +614,15 @@ async function* turns(everyMs: number, stop: AbortSignal): AsyncGenerator<void, 
 }
 /** Asks every 10 seconds until it is stopped. */
 export const runNode = async (
-  o: NodeOptions & { readonly stop: AbortSignal; readonly everyMs?: number },
+  o: NodeOptions & {
+    readonly stop: AbortSignal
+    readonly everyMs?: number
+    /** Calls it each time that the launcher says how an update ended. */
+    readonly onSettled?: (go: () => void) => void
+  },
 ): Promise<void> => {
   const node = openNode(o)
+  o.onSettled?.(node.settleUpdate)
   for await (const _ of turns(o.everyMs ?? SYNC_EVERY_MS, o.stop)) await node.sync()
   await node.close()
 }

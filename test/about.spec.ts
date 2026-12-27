@@ -6,6 +6,7 @@ import { None, Option } from "functype"
 import { describe, expect, it } from "vitest"
 
 import { aboutNode } from "../src/about"
+import { CONTRACT } from "../src/contract"
 import type { Places } from "../src/files"
 import { HELPER_VERSION, helperText, helperVersionIn } from "../src/helper"
 import { openNode } from "../src/node"
@@ -36,7 +37,7 @@ describe("a sync", () => {
     await openNode({ places: p, read, tools: root.tools }).sync()
     expect(hub.seen[0]!.body.node).toEqual({
       programVersion: (JSON.parse(readFileSync("package.json", "utf8")) as { readonly version: string }).version,
-      contract: 1,
+      contract: CONTRACT,
       runtime: { node: process.versions.node, platform: process.platform, arch: process.arch },
       helperVersion: 7,
       launcherVersion: null,
@@ -44,9 +45,15 @@ describe("a sync", () => {
       update: null,
     })
   })
-  it("says nothing of an update that the launcher could not do", () => {
-    const about = aboutNode(withPointer({ ...PLAIN, pending: COMING }), None(), Option(3))
-    expect([about.launcherVersion, about.capabilities.map(String).includes("update-node")]).toEqual([3, false])
+  it("says that it can be updated only when a launcher started it", () => {
+    const seen = [None<number>(), Option(3)].map((launcher) => {
+      const about = aboutNode(places(), None(), launcher)
+      return [about.launcherVersion, about.capabilities.includes("update-node"), about.capabilities.length]
+    })
+    expect(seen).toEqual([
+      [null, false, 6],
+      [3, true, 7],
+    ])
   })
   it.each([
     ["nothing with no file", "", null],

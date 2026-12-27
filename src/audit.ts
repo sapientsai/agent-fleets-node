@@ -19,12 +19,12 @@ import { join } from "node:path"
 import { codeOf } from "fleet-collector"
 import { type Either, Left, None, Option, Right, Try, type Wire } from "functype"
 
-import { type Approval, idIn, type OrderResult, resultIn } from "./contract"
+import { type Approval, idIn, type OrderResult, resultIn, type UpdateArgs } from "./contract"
 import { because, jsonIn, makeOwnDir, type Places, settleDir } from "./files"
 import { MOST_TIMEOUT_SEC } from "./policy"
 
-/** Who approved it, and the text of a command, or nobody could tell later what ran. */
-export type Approved = { readonly approval: Approval; readonly text: string }
+/** Who approved it, and the text of a command or the very version, or nobody could tell later what ran. */
+export type Approved = { readonly approval: Approval; readonly text: string } & UpdateArgs
 type Event = Wire<
   /** The node started, and could write here. */
   | { readonly event: "started" }

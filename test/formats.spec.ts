@@ -2,20 +2,22 @@
  * Each file as 0.1.0 writes it, and so as it can read it. A version on trial may write nothing else, because 0.1.0 may be the one
  * that it is rolled back to. When this fails, a form was changed: see "Changing what the node writes" in AGENTS.md.
  */
-import { readFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { Option } from "functype"
 import { describe, expect, it } from "vitest"
 
+import { PROGRAM_VERSION } from "../src/about"
 import { append, auditPath, claim } from "../src/audit"
 import { configPath, saveConfig } from "../src/config"
 import type { OrderResult } from "../src/contract"
 import { openNode, statusPath } from "../src/node"
 import { outboxPath, saveOutbox } from "../src/outbox"
+import { askForSwitch, pointerPath } from "../src/pointer"
 import { firstPolicy, policyPath } from "../src/policy"
 import { noteUpdate, updatePath } from "../src/updating"
-import { command, CREDENTIAL, fakeHub, joined, places, reading } from "./fixture"
+import { command, CREDENTIAL, fakeHub, joined, places as emptyPlaces, put, reading } from "./fixture"
 
 const ID = "0b8f5a52-6c1e-4d3a-9f27-000000000001"
 const json = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"))
@@ -24,6 +26,7 @@ const RESULT: OrderResult = {
 }
 
 describe("the files of 0.1.0", () => {
+  const places = emptyPlaces
   it("node.json", () => {
     const p = places()
     saveConfig(p, { hub: "https://hub.example/", host: "box-a", credential: CREDENTIAL }).orThrow()
@@ -38,11 +41,34 @@ describe("the files of 0.1.0", () => {
       policyVersion: 1,
       actions: {
         ...{ "refresh-reading": "deny", "run-job": "deny", "os-update": "deny", reboot: "deny" },
-        ...{ "run-command": "deny", "run-command-root": "deny" },
+        ...{ "run-command": "deny", "run-command-root": "deny", "update-node": "deny" },
       },
       jobs: {},
     })
   })
+  it("update.json, of which the node writes only that a version waits", () => {
+    const p = places()
+    const state = { updateVersion: 1, current: "0.1.0", previous: null, pending: null, trial: null, last: null }
+    mkdirSync(p.state, { recursive: true, mode: 0o700 })
+    put(pointerPath(p), JSON.stringify(state))
+    askForSwitch(p, { version: "0.2.0", id: ID }).orThrow()
+    expect(json(pointerPath(p))).toEqual({ ...state, pending: { version: "0.2.0", id: ID } })
+  })
+})
+/** Once as the version that runs, and once on trial. */
+describe.each([
+  ["", null],
+  [" of a version on trial", { version: PROGRAM_VERSION, id: ID, startedAt: 1, crashes: 0 }],
+])("the files that change while it runs%s", (_, trial) => {
+  const places = () => {
+    const p = emptyPlaces()
+    mkdirSync(p.state, { recursive: true, mode: 0o700 })
+    put(
+      pointerPath(p),
+      JSON.stringify({ updateVersion: 1, current: "0.0.9", previous: null, pending: null, trial, last: null }),
+    )
+    return p
+  }
   it("audit.jsonl, with every kind of line", async () => {
     const hub = await fakeHub()
     const p = joined(places(), hub.url)

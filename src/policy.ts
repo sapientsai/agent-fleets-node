@@ -21,7 +21,7 @@ export type Policy = {
   readonly unknown: ReadonlyArray<string>
 }
 const LOW: ReadonlyArray<Action> = ["refresh-reading", "run-job"]
-const HIGH: ReadonlyArray<HighAction> = ["os-update", "reboot", "run-command", "run-command-root"]
+const HIGH: ReadonlyArray<HighAction> = ["os-update", "reboot", "run-command", "run-command-root", "update-node"]
 export const ACTIONS: ReadonlyArray<Action> = [...LOW, ...HIGH]
 /** The one word that lets an action through. */
 const wordFor = (a: Action): string => (isHigh(a) ? "approve" : "allow")
@@ -68,7 +68,7 @@ export const policyIn = (v: unknown): Either<Error, Policy> => {
   const { actions, jobs } = v
   if (!isObject(actions)) return Left(new Error("actions must be an object"))
   if (HIGH.some((a) => actions[a] === "allow"))
-    return Left(new Error('os-update, reboot, run-command and run-command-root can only be "deny" or "approve"'))
+    return Left(new Error(`${HIGH.slice(0, -1).join(", ")} and ${HIGH.at(-1)} can only be "deny" or "approve"`))
   if (!isObject(jobs)) return Left(new Error("jobs must be an object"))
   return List(Object.entries(jobs))
     .toArray()

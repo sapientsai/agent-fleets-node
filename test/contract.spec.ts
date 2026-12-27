@@ -1,5 +1,6 @@
 /** What a hub and a node say to each other. Every host, job and secret here is made up. */
 import * as fc from "fast-check"
+import { hostReadingIn } from "fleet-collector"
 import type { Either } from "functype"
 import { describe, expect, it } from "vitest"
 
@@ -9,8 +10,10 @@ import {
   batchBytes,
   batchChallenge,
   batchIn,
+  type HighAction,
   idIn,
   isHigh,
+  isNear,
   joinAnswerIn,
   joinRequestIn,
   MOST_AT_ONCE,
@@ -18,14 +21,19 @@ import {
   MOST_BODY_BYTES,
   MOST_TAIL_BYTES,
   MOST_TEXT_BYTES,
+  nodeInfoIn,
   orderIn,
   OS_UPDATE_MOST_MS,
   resultIn,
   RUN_COMMAND_MOST_MS,
+  signedArgs,
   syncAnswerIn,
+  type SyncRequest,
   syncRequestIn,
   tailOf,
+  type WaitingOrder,
 } from "../src/contract"
+import { batches, nodes, orders, results, syncAnswers, syncRequests, waitingOrders } from "../src/fixtures"
 
 const AT = 1_798_000_000_000
 const HOUR = 60 * 60_000
@@ -40,8 +48,10 @@ const APPROVAL = { batch: "5d0c7a1e-0f3b-4c52-8a94-b1e6d7f80213", at: AT + 5, pa
 const WAITING = { ...ORDER, actionVersion: 1, action: "run-command", args: { text: "uname -a" } } as const
 const COMMAND = { ...WAITING, approval: APPROVAL }
 const REBOOT = { ...COMMAND, action: "reboot", args: {} }
+const INTEGRITY = `sha512-${"Ab3+/".repeat(17)}Q==`
+const UPDATE = { ...COMMAND, action: "update-node", args: { version: "1.2.3", integrity: INTEGRITY } }
 const BATCH = {
-  ...{ batchVersion: 1, id: APPROVAL.batch, nonce: "a7".repeat(32), expiresAt: AT + HOUR / 6 },
+  ...{ batchVersion: 2, id: APPROVAL.batch, nonce: "a7".repeat(32), expiresAt: AT + HOUR / 6 },
   orders: [WAITING, { ...WAITING, id: ID.replace("0b", "0a"), target: "box-b", action: "reboot", args: {} }],
 } as const satisfies Batch
 const DONE = { id: ID, state: "done", why: null, exitCode: 0, startedAt: AT, endedAt: AT + 5, tail: "ok\n" }
@@ -59,25 +69,33 @@ const why = (e: Either<Error, unknown>): string | null =>
   )
 const without = (v: object, key: string): object => Object.fromEntries(Object.entries(v).filter(([k]) => k !== key))
 
+const NO_OTHER = true
 const KINDS = [
-  ["an order", orderIn, ORDER],
-  ["an approved order", orderIn, COMMAND],
-  ["a batch", batchIn, BATCH],
-  ["a result", resultIn, DONE],
-  ["a sync request", syncRequestIn, SYNC],
-  ["a sync answer", syncAnswerIn, ANSWER],
-  ["a join request", joinRequestIn, JOIN],
-  ["a join answer", joinAnswerIn, { credential: SECRET }],
+  ["an order", orderIn, ORDER, NO_OTHER],
+  ["an approved order", orderIn, COMMAND, NO_OTHER],
+  ["an order to update", orderIn, UPDATE, NO_OTHER],
+  ["a batch", batchIn, BATCH, NO_OTHER],
+  ["a result", resultIn, DONE, false],
+  ["a sync request", syncRequestIn, SYNC, false],
+  ["a sync answer", syncAnswerIn, ANSWER, false],
+  ["what a node says of itself", nodeInfoIn, nodes[0]!, false],
+  ["a join request", joinRequestIn, JOIN, NO_OTHER],
+  ["a join answer", joinAnswerIn, { credential: SECRET }, NO_OTHER],
 ] as const
 
-describe.each(KINDS)("%s", (_, check, good) => {
+describe.each(KINDS)("%s", (_, check, good, isStrict) => {
   it("is given back as it came", () => {
     expect(check(good).orThrow()).toEqual(good)
   })
-  it("needs every key, and knows no other", () => {
+  it("needs every key", () => {
     for (const key of Object.keys(good)) expect([key, why(check(without(good, key)))]).not.toEqual([key, null])
-    expect(why(check({ ...good, extra: 1 }))).toBe("it has a key that version 1 doesn't know")
-    expect(why(check(JSON.parse(`{"__proto__":{},${JSON.stringify(good).slice(1)}`)))).toMatch(/a key that version 1/)
+  })
+  it(isStrict ? "takes no other key" : "leaves out a key that it doesn't know", () => {
+    const others = [{ ...good, extra: 1 }, JSON.parse(`{"__proto__":{"x":1},${JSON.stringify(good).slice(1)}`)]
+    for (const v of others) {
+      expect(why(check(v))).toBe(isStrict ? "it has a key that isn't known" : null)
+      if (!isStrict) expect(JSON.stringify(check(v).orThrow())).toBe(JSON.stringify(good))
+    }
   })
   it("must be an object", () => {
     for (const v of [null, undefined, 1, "x", [], [good]]) expect(why(check(v))).toBe("it must be an object")
@@ -94,13 +112,13 @@ describe.each(KINDS)("%s", (_, check, good) => {
       expect(String(why(check({ ...good, [key]: mark })))).not.toContain(mark)
       expect(String(why(check({ ...good, [key]: { [mark]: mark } })))).not.toContain(mark)
     }
-    expect(why(check({ ...good, [mark]: mark }))).not.toContain(mark)
+    expect(String(why(check({ ...good, [mark]: mark })))).not.toContain(mark)
   })
 })
 
 describe("orderIn", () => {
   it("takes every action", () => {
-    for (const o of [ORDER, REFRESH, COMMAND, { ...COMMAND, action: "run-command-root" }, REBOOT])
+    for (const o of [ORDER, REFRESH, COMMAND, { ...COMMAND, action: "run-command-root" }, REBOOT, UPDATE])
       expect([o.action, why(orderIn(o))]).toEqual([o.action, null])
     expect(why(orderIn({ ...REBOOT, action: "os-update" }))).toBeNull()
   })
@@ -113,16 +131,61 @@ describe("orderIn", () => {
       expect(why(orderIn({ ...ORDER, action }))).toBe("action must be an action that version 1 knows")
   })
   it("holds each action to its own args", () => {
-    expect(why(orderIn({ ...REFRESH, args: { job: "x" } }))).toBe("args has a key that version 1 doesn't know")
+    expect(why(orderIn({ ...REFRESH, args: { job: "x" } }))).toBe("args has a key that isn't known")
     expect(why(orderIn({ ...ORDER, args: {} }))).toBe("args.job is not there")
-    expect(why(orderIn({ ...ORDER, args: { job: "x", cwd: "/" } }))).toBe("args has a key that version 1 doesn't know")
+    expect(why(orderIn({ ...ORDER, args: { job: "x", cwd: "/" } }))).toBe("args has a key that isn't known")
     for (const action of ["reboot", "os-update"])
-      expect(why(orderIn({ ...REBOOT, action, args: { text: "x" } }))).toBe(
-        "args has a key that version 1 doesn't know",
-      )
+      expect(why(orderIn({ ...REBOOT, action, args: { text: "x" } }))).toBe("args has a key that isn't known")
     expect(why(orderIn({ ...COMMAND, args: {} }))).toBe("args.text is not there")
     expect(why(orderIn({ ...COMMAND, args: { text: "x", root: true } }))).toMatch(/^args has a key/)
     for (const args of [null, [], "x"]) expect(why(orderIn({ ...ORDER, args }))).toBe("args must be an object")
+  })
+  it("takes an update to one exact version", () => {
+    const fault = (version: unknown) => why(orderIn({ ...UPDATE, args: { version, integrity: INTEGRITY } }))
+    const long = `1.2.3-${"a".repeat(58)}`
+    for (const version of [
+      "0.1.0",
+      "10.20.30",
+      "1.2.3-next.0",
+      "1.2.3-0a.x-y",
+      "1.2.3--",
+      `${"9".repeat(15)}.0.0`,
+      long,
+    ])
+      expect([version, fault(version)]).toEqual([version, null])
+    const BAD = "args.version must be one exact version, such as 1.2.3 or 1.2.3-next.0, of at most 64 characters"
+    for (const version of [
+      ...["", "1", "1.2", "1.2.3.4", "v1.2.3", "=1.2.3", "^1.2.3", "~1.2.3", "1.2.x", "*", "latest", "next", ">=1.2.3"],
+      ...["01.2.3", "1.2.03", "1.2.3-", "1.2.3-01", "1.2.3-a..b", "1.2.3-a.", "1.2.3+build", "1.2.3-Next.0", "1.2.3-é"],
+      ...["1.2.3 ", " 1.2.3", "1.2.3\n", "1.2.3/..", "1.2.3-../x", "-1.2.3", "1.2.3-a_b", `${"9".repeat(16)}.0.0`],
+      ...[`${long}a`, 1, null, ["1.2.3"], { toString: "1.2.3" }],
+    ])
+      expect([version, fault(version)]).toEqual([version, BAD])
+  })
+  it("takes a SHA-512 in its one spelling only", () => {
+    const fault = (integrity: unknown) => why(orderIn({ ...UPDATE, args: { version: "1.2.3", integrity } }))
+    const of = (byte: number): string => `sha512-${Buffer.alloc(64, byte).toString("base64")}`
+    for (const byte of Array(256).keys()) expect([byte, fault(of(byte))]).toEqual([byte, null])
+    const BAD = 'args.integrity must be "sha512-" and the 88 characters of a SHA-512 in base64'
+    const good = of(7)
+    for (const bad of [
+      ...["", "sha512-", good.slice(7), good.slice(0, -1), `${good}=`, `${good} ${good}`, `${good}\n`, ` ${good}`],
+      ...[
+        good.replace("sha512", "sha256"),
+        good.replace("sha512", "SHA512"),
+        good.replace("sha512-", "sha512-_").slice(0, 95),
+      ],
+      // The same bytes to a reader that is not strict.
+      ...[INTEGRITY.replace("Q==", "R=="), `${good}?opt`, 1, null, [good]],
+    ])
+      expect([bad, fault(bad)]).toEqual([bad, BAD])
+  })
+  it("takes an update with both of its args and no other", () => {
+    const { version, integrity } = UPDATE.args
+    expect(why(orderIn({ ...UPDATE, args: { version } }))).toBe("args.integrity is not there")
+    expect(why(orderIn({ ...UPDATE, args: { integrity } }))).toBe("args.version is not there")
+    for (const more of [{ registry: "https://registry.example" }, { text: "id" }, { name: "x" }])
+      expect(why(orderIn({ ...UPDATE, args: { version, integrity, ...more } }))).toBe("args has a key that isn't known")
   })
   it("takes a job by name only", () => {
     for (const job of ["a", "9", "a-b-", "a".repeat(63)]) expect(why(orderIn({ ...ORDER, args: { job } }))).toBeNull()
@@ -156,6 +219,7 @@ describe("an approval", () => {
     ["reboot", {}],
     ["run-command", { text: "x" }],
     ["run-command-root", { text: "x" }],
+    ["update-node", UPDATE.args],
   ] as const
   it("must be on each action that needs one", () => {
     for (const [action, args] of HIGH) {
@@ -169,7 +233,7 @@ describe("an approval", () => {
   it("can't be on the others", () => {
     for (const order of [ORDER, REFRESH]) {
       expect(isHigh(order.action)).toBe(false)
-      expect(why(orderIn({ ...order, approval: APPROVAL }))).toBe("it has a key that version 1 doesn't know")
+      expect(why(orderIn({ ...order, approval: APPROVAL }))).toBe("it has a key that isn't known")
     }
     for (const v of ["toString", "", null, ["reboot"]]) expect(isHigh(v)).toBe(false)
   })
@@ -180,7 +244,7 @@ describe("an approval", () => {
       expect(fault({ passkey })).toBe("approval.passkey must be a passkey's name")
     expect(fault({ batch: ID.toUpperCase() })).toBe("approval.batch must be a UUID in small letters")
     expect(fault({ at: -1 })).toBe("approval.at must be a whole number, 0 or more")
-    expect(fault({ key: "x" })).toBe("approval has a key that version 1 doesn't know")
+    expect(fault({ key: "x" })).toBe("approval has a key that isn't known")
     for (const key of Object.keys(APPROVAL))
       expect(why(orderIn({ ...COMMAND, approval: without(APPROVAL, key) }))).toBe(`approval.${key} is not there`)
   })
@@ -238,9 +302,9 @@ describe("a batch", () => {
       expect(why(batchIn({ ...BATCH, orders }))).toBe("orders must be a list of 1 to 64 orders")
     for (const [order, fault] of [
       [{ ...second, action: "refresh-reading" }, "order 2: action must be an action that needs approval"],
-      [{ ...COMMAND, id: second.id }, "order 2: it has a key that version 1 doesn't know"],
+      [{ ...COMMAND, id: second.id }, "order 2: it has a key that isn't known"],
       [{ ...second, expiresAt: AT }, "order 2: expiresAt must be after issuedAt"],
-      [{ ...second, args: { text: "x" } }, "order 2: args has a key that version 1 doesn't know"],
+      [{ ...second, args: { text: "x" } }, "order 2: args has a key that isn't known"],
       [null, "order 2: it must be an object"],
     ] as const)
       expect(why(batchIn({ ...BATCH, orders: [first, order] }))).toBe(fault)
@@ -248,21 +312,21 @@ describe("a batch", () => {
   it("has each order once", () => {
     expect(why(batchIn({ ...BATCH, orders: [first, { ...second, id: first.id }] }))).toBe("two orders have the same id")
   })
-  it("has a nonce of 32 bytes in hex, and is of version 1", () => {
+  it("has a nonce of 32 bytes in hex, and is of version 2", () => {
     for (const nonce of ["", "a7", "A7".repeat(32), 1])
       expect(why(batchIn({ ...BATCH, nonce }))).toBe("nonce must be 64 hex digits in small letters")
-    expect(why(batchIn({ ...BATCH, batchVersion: 2 }))).toBe("batchVersion is not 1")
+    expect(why(batchIn({ ...BATCH, batchVersion: 1 }))).toBe("batchVersion is not 2")
   })
-  it("has exactly these bytes, which can't change in version 1", () => {
+  it("has exactly these bytes, which can't change in version 2", () => {
     const order = (id: string, rest: string): string =>
       `{"actionVersion":1,"id":"${id}",${rest},"issuedAt":1798000000000,"expiresAt":1798003600000}`
     expect(textOf(BATCH)).toBe(
-      `{"batchVersion":1,"id":"5d0c7a1e-0f3b-4c52-8a94-b1e6d7f80213","nonce":"${"a7".repeat(32)}","expiresAt":1798000600000,"orders":[${[
+      `{"batchVersion":2,"id":"5d0c7a1e-0f3b-4c52-8a94-b1e6d7f80213","nonce":"${"a7".repeat(32)}","expiresAt":1798000600000,"orders":[${[
         order("0a8f5a52-6c1e-4d3a-9f27-3d5b1c2e4a60", '"target":"box-b","action":"reboot","args":{}'),
         order(ID, '"target":"box-a","action":"run-command","args":{"text":"uname -a"}'),
       ].join(",")}]}`,
     )
-    expect(batchChallenge(BATCH)).toBe("IP9J0cMgy2IoaeM-zcWAwU7xXhaxpQOPhfQVHk483PE")
+    expect(batchChallenge(BATCH)).toBe("ddUefqvzxdNMloJXQ4p2I-CyARP9Y5RAoNBJRzp_FFk")
   })
   it("has the same bytes in whatever order its orders and keys come, and once they are approved", () => {
     const turned = (v: object): object => Object.fromEntries(Object.entries(v).toReversed())
@@ -292,6 +356,18 @@ describe("a batch", () => {
     expect(new Set([BATCH, ...others].map(textOf)).size).toBe(others.length + 1)
     expect(new Set([BATCH, ...others].map(batchChallenge)).size).toBe(others.length + 1)
   })
+  it("has other bytes for another version, and for another hash", () => {
+    const of = (version: string, integrity: string): string =>
+      textOf({ ...BATCH, orders: [{ ...first, action: "update-node", args: { version, integrity } }] })
+    const all = [of("1.2.3", INTEGRITY), of("1.2.4", INTEGRITY), of("1.2.3", INTEGRITY.replace("Q==", "g=="))]
+    expect(new Set(all).size).toBe(3)
+  })
+  it("has all of the args of every action in what is signed", () => {
+    for (const o of Object.values(waitingOrders)) {
+      expect([o.action, signedArgs(o)]).toEqual([o.action, o.args])
+      expect(textOf({ ...BATCH, orders: [o] })).toContain(`"args":${JSON.stringify(o.args)}`)
+    }
+  })
   it("has another challenge for every other text", () => {
     const of = (text: string): string => batchChallenge({ ...BATCH, orders: [{ ...first, args: { text } }] })
     const text = fc.string({ unit: "binary", minLength: 1 })
@@ -300,6 +376,25 @@ describe("a batch", () => {
         expect(of(a) === of(b)).toBe(a === b)
       }),
     )
+  })
+})
+
+describe("the fixtures", () => {
+  it("are all good messages, with every action among them", () => {
+    for (const o of orders) expect([o.action, orderIn(o).orThrow()]).toEqual([o.action, o])
+    for (const r of results) expect(resultIn(r).orThrow()).toEqual(r)
+    for (const r of syncRequests) expect(syncRequestIn(r).orThrow()).toEqual(r)
+    const [, { reading }] = syncRequests as [SyncRequest, SyncRequest]
+    expect(why(hostReadingIn(reading, "box-a", AT))).toBeNull()
+    for (const n of nodes) expect(nodeInfoIn(n).orThrow()).toEqual(n)
+    for (const a of syncAnswers) expect(syncAnswerIn(a).orThrow()).toEqual(a)
+    const all: Readonly<Record<HighAction, WaitingOrder>> = waitingOrders
+    for (const [action, o] of Object.entries(all)) expect([o.action, isHigh(action)]).toEqual([action, true])
+  })
+  it.each(batches)("have the exact bytes of a batch: $name", ({ batch, bytes, challenge }) => {
+    expect(batchIn(batch).orThrow()).toEqual(batch)
+    expect(batchBytes(batch).toString("utf8")).toBe(bytes)
+    expect(batchChallenge(batch)).toBe(challenge)
   })
 })
 
@@ -345,6 +440,51 @@ describe("resultIn", () => {
     expect(why(resultIn({ ...DONE, tail: "é".repeat(1000) }))).toBeNull()
     for (const tail of ["x".repeat(2001), "é".repeat(1001)])
       expect(why(resultIn({ ...DONE, tail }))).toBe("tail must be a text of at most 2000 bytes")
+  })
+})
+
+describe("what a node says of itself", () => {
+  const fault = (more: object) => why(nodeInfoIn({ ...nodes[0]!, ...more }))
+  it("comes in a sync, where it is left to be checked by itself", () => {
+    for (const node of [nodes[0], null, "x", { bad: true }])
+      expect(syncRequestIn({ ...SYNC, node, more: 1 }).orThrow()).toEqual({ ...SYNC, node })
+    expect("node" in syncRequestIn(SYNC).orThrow()).toBe(false)
+  })
+  it("has no key that isn't known by the time it is kept, however deep", () => {
+    const { runtime, update } = nodes[0]!
+    const more = { ...nodes[0]!, runtime: { ...runtime, extra: 1 }, update: { ...update, extra: 1 }, extra: 1 }
+    expect(nodeInfoIn(more).orThrow()).toEqual(nodes[0])
+  })
+  it("can name actions that this version doesn't know, and at most 32", () => {
+    expect(fault({ capabilities: ["brand-new", ...Array(31).fill("reboot")] })).toBeNull()
+    expect(fault({ capabilities: [] })).toBeNull()
+    for (const capabilities of [
+      Array(33).fill("reboot"),
+      ["Reboot"],
+      ["a b"],
+      [""],
+      ["-a"],
+      [1],
+      [["reboot"]],
+      "reboot",
+      {},
+    ])
+      expect(fault({ capabilities })).toBe("capabilities must be a list of at most 32 names of actions")
+  })
+  it("holds each of its parts to a shape", () => {
+    for (const more of [
+      ...[{ programVersion: "latest" }, { contract: -1 }, { contract: "1" }, { runtime: null }, { helperVersion: 1.5 }],
+      ...[{ launcherVersion: "1" }, { update: { state: "done", version: "1.2.3" } }, { update: { state: "trial" } }],
+      ...[{ update: { state: "trial", version: "x" } }, { runtime: { node: "a\nb", platform: "linux", arch: "x64" } }],
+      ...[
+        { runtime: { node: "24.15.0", platform: "<b>", arch: "x64" } },
+        { runtime: { node: "24.15.0", arch: "x64" } },
+      ],
+    ])
+      expect([more, fault(more)]).not.toEqual([more, null])
+  })
+  it("is near enough for orders one contract behind and one ahead", () => {
+    expect([0, 1, 2, 3].map(isNear)).toEqual([true, true, true, false])
   })
 })
 

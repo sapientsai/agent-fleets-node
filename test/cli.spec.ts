@@ -37,7 +37,7 @@ describe("fleet-node join", () => {
     expect(JSON.parse(readFileSync(join(p.config, "policy.json"), "utf8"))).toEqual({
       actions: {
         ...{ "refresh-reading": "deny", "run-job": "deny", "os-update": "deny", reboot: "deny" },
-        ...{ "run-command": "deny", "run-command-root": "deny" },
+        ...{ "run-command": "deny", "run-command-root": "deny", "update-node": "deny" },
       },
       ...{ policyVersion: 1, jobs: {} },
     })

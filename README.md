@@ -4,7 +4,8 @@ A small program for each machine. Every 10 seconds it asks a **hub** whether the
 
 - **Nothing calls the machine.** It opens no port and needs no SSH key. Every exchange is a request that it makes itself.
 - **At first it allows nothing.** What the hub may ask is in a file on the machine, and no order can change that file.
-- **Four actions need a person's approval as well:** a system update, a restart, and a command as you or as root.
+- **Five actions need a person's approval as well:** a system update, a restart, a command as you or as root, and an update of this program.
+- **An update that doesn't work is taken back.** A new version has 5 minutes to reach the hub. If it can't, the one before runs again.
 
 It runs on Linux and macOS.
 
@@ -21,7 +22,7 @@ fleet-node install           # put it in a place of its own, with a launcher
 fleet-node units --systemd   # or --launchd: print a file that keeps it running
 ```
 
-[docs/node.md](docs/node.md) has the rest: how to keep it running, what `policy.json` allows, the actions that a person approves, and its files.
+[docs/node.md](docs/node.md) has the rest: how to keep it running and up to date, what `policy.json` allows, the actions that a person approves, and its files.
 
 ## For a hub
 

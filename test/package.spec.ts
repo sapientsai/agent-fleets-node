@@ -164,9 +164,9 @@ describe("what is built", () => {
   })
   it("has a launcher that is small, and holds nothing but its own code", () => {
     expect(new Set(askedFor(built("launch.js")))).toEqual(
-      new Set(["node:child_process", "node:fs/promises", "node:os", "node:path"]),
+      new Set(["node:child_process", "node:fs", "node:os", "node:path"]),
     )
-    expect(Buffer.byteLength(built("launch.js"))).toBeLessThan(4000)
+    expect(Buffer.byteLength(built("launch.js"))).toBeLessThan(8000)
   })
   it("installs itself, and then its launcher keeps it running, and it ends with its launcher", async () => {
     const [hub, own] = [await fakeHub(), tempHome()]
