@@ -285,12 +285,13 @@ describe("an order to update", () => {
       ...{ places: p, args: { version: NEXT, integrity: integrityOf(bytes) }, launcher: 1 },
       ...{ stop: new AbortController().signal, fetchMs: 10_000 },
     })
-    expect(
+    // It got past the size. The tar of macOS then takes these zeros for an empty archive.
+    expect(["the file can't be unpacked", "its package.json can't be read"]).toContain(
       made.fold(
         (e) => e.message,
         () => "",
       ),
-    ).toBe("the file can't be unpacked")
+    )
   })
   it("fails when the node is stopped before the new version is ready, and asks for no switch", async () => {
     const w = await world()

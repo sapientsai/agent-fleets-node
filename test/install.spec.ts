@@ -144,7 +144,8 @@ describe("fleet-node install", () => {
     chmodSync(dist, 0o500)
     const said = did(p)
     chmodSync(dist, 0o700)
-    expect(said).toMatch(/^no: .* can't be put in its folder: EACCES/)
+    // Linux says the first, and macOS the second.
+    expect(said).toMatch(/^no: .* can't be put in its folder: (EACCES|ENOTEMPTY)$/)
     expect(readdirSync(versions(p))).toEqual([PROGRAM_VERSION])
   })
   it("is a command, with one word more that is its own", async () => {
