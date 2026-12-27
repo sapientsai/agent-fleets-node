@@ -13,19 +13,19 @@ const faultOf = (dir: string, s: Stats): Option<string> => {
   if (isAnothers(s)) return Option(`user ${s.uid} owns it, and not you. Take it back, or move it away`)
   return Option((s.mode & OTHERS_WRITE) === 0 ? undefined : `others can write to it. Run: chmod go-w ${dir}`)
 }
-/** The first thing wrong with them, and what to do about it. One that is not there yet is no fault: the node makes it. */
+/** What is wrong with this folder itself, and not with what it links to. */
+export const oneFolderFault = (dir: string): Option<string> =>
+  Try(() => lstatSync(dir))
+    .fold(
+      (e) => (codeOf(e) === "ENOENT" ? None<string>() : Option(`it can't be looked at (${codeOf(e)})`)),
+      (s) => faultOf(dir, s),
+    )
+    .map((why) => `${dir} can't be trusted: ${why}`)
+/**
+ * The first thing wrong with them, and what to do about it. One that is not there yet is no fault: the node makes it. The folder of
+ * the history is not among them, since nothing goes by what is in it.
+ */
 export const folderFault = (places: Places): Option<string> =>
   List([places.config, places.state, claimsDir(places), places.code, versionsDir(places)])
-    .flatMap((dir) =>
-      List(
-        // The folder itself, and not what it links to.
-        Try(() => lstatSync(dir))
-          .fold(
-            (e) => (codeOf(e) === "ENOENT" ? None<string>() : Option(`it can't be looked at (${codeOf(e)})`)),
-            (s) => faultOf(dir, s),
-          )
-          .map((why) => `${dir} can't be trusted: ${why}`)
-          .toArray(),
-      ),
-    )
+    .flatMap((dir) => oneFolderFault(dir).toList())
     .headOption()

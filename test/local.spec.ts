@@ -1,0 +1,50 @@
+/** What the machine's owner turns on and off in `local.json`. */
+import { chmodSync, existsSync, mkdirSync } from "node:fs"
+
+import { describe, expect, it } from "vitest"
+
+import { loadLocal, localIn, localPath } from "../src/local"
+import { places, put } from "./fixture"
+
+const written = (text: string, mode = 0o600) => {
+  const p = places()
+  mkdirSync(p.config, { recursive: true, mode: 0o700 })
+  put(localPath(p), text, mode)
+  return p
+}
+
+describe("local.json", () => {
+  it("is not needed: then history and tools are on, and there are no rules", () => {
+    const p = places()
+    expect(loadLocal(p).orThrow()).toEqual({ history: true, tools: true, heal: [], unknown: [] })
+    expect(existsSync(p.config)).toBe(false)
+  })
+  it("turns each of them off, and what it leaves out is on", () => {
+    expect(loadLocal(written(`{"localVersion":1,"history":false}`)).orThrow()).toMatchObject({
+      ...{ history: false, tools: true, heal: [] },
+    })
+    expect(localIn({ localVersion: 1, tools: false, heal: [{ name: "x" }] }).orThrow()).toMatchObject({
+      ...{ history: true, tools: false, heal: [{ name: "x" }] },
+    })
+  })
+  it("may have keys that this version doesn't know, and only plain names are told", () => {
+    const v = { localVersion: 1, later: 1, "\u001b[2J": 1, [`a${"b".repeat(63)}`]: 1 }
+    const strange = "one that is no plain name"
+    expect(localIn(v).orThrow().unknown).toEqual(["later", strange, strange])
+  })
+  it.each([
+    ["no object", `[]`, "it is not a version 1 file"],
+    ["null", `null`, "it is not a version 1 file"],
+    ["another version", `{"localVersion":2}`, "it is not a version 1 file"],
+    ["a history that is a word", `{"localVersion":1,"history":"no"}`, "history and tools must be true or false"],
+    ["tools that are null", `{"localVersion":1,"tools":null}`, "history and tools must be true or false"],
+    ["rules that are no list", `{"localVersion":1,"heal":{}}`, "heal must be a list"],
+  ])("is refused with %s", (_, text, why) => {
+    expect(loadLocal(written(text)).fold(String, () => "")).toBe(`Error: local.json can't be used: ${why}`)
+  })
+  it("is refused when somebody else can write to it", () => {
+    const p = written(`{"localVersion":1}`)
+    chmodSync(localPath(p), 0o666)
+    expect(loadLocal(p).fold(String, () => "")).toContain("others can write to it")
+  })
+})

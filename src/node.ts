@@ -31,8 +31,10 @@ import {
 } from "./contract"
 import { type Places, replaceOwn } from "./files"
 import type { Verb } from "./helper"
+import { type History, noHistory, openHistory, WRITE_EVERY_MS } from "./history"
 import { ask, LIMIT_MS } from "./hub"
 import { type Ended, runJob } from "./job"
+import { loadLocal } from "./local"
 import { log } from "./log"
 import { loadOutbox, saveOutbox } from "./outbox"
 import { askForSwitch, loadPointer, type Pointer } from "./pointer"
@@ -57,10 +59,13 @@ export type Limits = {
   readonly fetchMs: number
   /** For the one request that says that a new version waits. */
   readonly stagedMs: number
+  /** How often the history is written. */
+  readonly historyMs: number
 }
 const LIMITS: Limits = {
   ...{ updateMs: OS_UPDATE_MOST_MS, commandMs: RUN_COMMAND_MOST_MS, graceMs: 30_000 },
   ...{ rebootMs: 30_000, quietMs: 5 * 60_000, fetchMs: FETCH_MS, stagedMs: 10_000 },
+  historyMs: WRITE_EVERY_MS,
 }
 
 export type NodeStatus = Wire<{
@@ -73,6 +78,8 @@ export type NodeStatus = Wire<{
   readonly reading: string | null
   /** Why the node takes no orders, or null when it does. */
   readonly ordersOff: string | null
+  /** The samples that are kept, and why none are added. Not there on trial, or from 0.1.0. */
+  readonly history?: { readonly kept: number; readonly off: string | null }
 }>
 export const statusPath = (places: Places): string => join(places.state, "status.json")
 
@@ -192,6 +199,28 @@ export const openNode = ({
   })
 
   const pointerNow = (): Option<Pointer> => loadPointer(places).toOption()
+  /** None while this version may still be taken back: until then it does only what 0.1.0 does. */
+  const history = Ref(None<History>())
+  /** With no launcher there is nothing to be taken back to. With one, an `update.json` that can't be read says nothing. */
+  const isOnTrial = (): boolean =>
+    loadPointer(places).fold(
+      () => launcher.isSome(),
+      ({ trial }) => trial.exists((t) => t.version === PROGRAM_VERSION),
+    )
+  const goFurther = (): void => {
+    if (history.get().isSome() || isOnTrial()) return
+    const opened = loadLocal(places).fold(
+      (e) => {
+        log.warn(e.message)
+        return noHistory(e.message)
+      },
+      (local) =>
+        local.history
+          ? openHistory(places, limits.historyMs, (text) => log.warn(text))
+          : noHistory("local.json turns it off"),
+    )
+    history.set(Option(opened))
+  }
   /** The last update that this run knows to be told, so that the log is not read through after every sync. */
   const lastSettled = Ref(None<string>())
   /** What `update.json` says of the last update, when the hub was not told yet. Only the version that ends up running gets here. */
@@ -206,13 +235,13 @@ export const openNode = ({
             .map((l) => l.at)
             .getOrElse(() => at)
           known.set(known.get().add(id))
-          const kept = List.of(PROGRAM_VERSION, current).concat(previous.toList())
-          const coming = pending
-            .map((c) => c.version)
-            .toList()
+          // One that waits or is on trial too: the next update can be under way before this one is told.
+          const kept = List.of(PROGRAM_VERSION, current)
+            .concat(previous.toList())
+            .concat(pending.map((c) => c.version).toList())
             .concat(trial.map((c) => c.version).toList())
           if (outcome === "done") keepOnly(places, kept.toArray())
-          else if (!kept.concat(coming).contains(version)) dropVersion(places, version)
+          else if (!kept.contains(version)) dropVersion(places, version)
           finish(
             outcome === "done"
               ? { ...{ id, state: "done", why: null, exitCode: null, startedAt }, endedAt: now(), tail: null }
@@ -528,7 +557,10 @@ export const openNode = ({
 
   const readingOf = (host: string): Promise<Option<HostReading>> =>
     read(host).then(
-      (r) => Option(r),
+      (r) => {
+        history.get().forEach((h) => h.take(r))
+        return Option(r)
+      },
       () => None(),
     )
   /** What the last request came to, for `fleet-node status`. It is told once, when it changes. */
@@ -537,6 +569,13 @@ export const openNode = ({
     const status: NodeStatus = {
       ...{ statusVersion: 1, at: now(), why: why.orNull(), reading: reading.orNull() },
       ordersOff: ordersOff.get().orNull(),
+      ...history
+        .get()
+        .map((h) => h.state())
+        .fold(
+          () => ({}),
+          ({ kept, off }) => ({ history: { kept, off: off.orNull() } }),
+        ),
     }
     void replaceOwn(statusPath(places), status, false).tapLeft((e) =>
       log.warn(`status.json can't be written: ${e.message}`),
@@ -572,6 +611,7 @@ export const openNode = ({
   }
   const sync = async (): Promise<void> => {
     if (othersHold.get()) settleLeft()
+    goFurther()
     await lookAfterUpdate()
     // Read each time, so that joining again needs no restart.
     const config = loadConfig(places)
@@ -582,6 +622,7 @@ export const openNode = ({
   }
   const close = async (): Promise<void> => {
     isStopping.set(true)
+    history.get().forEach((h) => h.close())
     ownUpdate.get().forEach((letGo) => letGo())
     await running.get().foldAsync(
       () => undefined,

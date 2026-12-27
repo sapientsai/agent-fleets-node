@@ -2,7 +2,7 @@
  * Each file as 0.1.0 writes it, and so as it can read it. A version on trial may write nothing else, because 0.1.0 may be the one
  * that it is rolled back to. When this fails, a form was changed: see "Changing what the node writes" in AGENTS.md.
  */
-import { mkdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { Option } from "functype"
@@ -110,6 +110,10 @@ describe.each([
     await openNode({ places: q, read: (host) => Promise.resolve(reading(host)) }).sync()
     expect(json(statusPath(q))).toEqual({
       ...{ statusVersion: 1, at: expect.any(Number), why: null, reading: "kept", ordersOff: null },
+      // 0.1.0 leaves out what it doesn't know in this file.
+      ...(trial === null ? { history: { kept: 0, off: null } } : {}),
     })
+    // Nor does it make anything that 0.1.0 doesn't.
+    expect(existsSync(q.data)).toBe(trial === null)
   })
 })
