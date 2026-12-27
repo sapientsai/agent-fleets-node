@@ -1,7 +1,10 @@
 /** Makes one sample a minute of the readings that are taken anyway, and hands them to the store a few at a time. */
+import { randomUUID } from "node:crypto"
+
 import type { HostReading } from "fleet-collector"
 import { List, None, Option, Ref, type Wire } from "functype"
 
+import type { Sample } from "./contract"
 import type { Places } from "./files"
 import { type Measured, openStore, type Store } from "./store"
 
@@ -36,12 +39,17 @@ export type HistoryState = { readonly kept: number; readonly off: Option<string>
 export type History = {
   readonly take: (reading: HostReading) => void
   readonly state: () => HistoryState
+  /** Which history it is. The hub knows its samples by this and their `seq`. */
+  readonly epoch: string
+  /** What is on the disk after this one, the oldest first. None once it is off. */
+  readonly after: (seq: number, most: number) => ReadonlyArray<Sample>
   /** Writes what waits, also the minute that is not over. */
   readonly close: () => void
 }
-/** History that is off, and why. */
+/** History that is off, and why. It still has an epoch, because what the machine has is told with it. */
 export const noHistory = (why: string): History => ({
   ...{ take: () => undefined, state: () => ({ kept: 0, off: Option(why) }), close: () => undefined },
+  ...{ epoch: randomUUID(), after: () => [] },
 })
 const minuteOf = ({ at }: { readonly at: number }): number => Math.floor(at / MINUTE_MS)
 
@@ -53,18 +61,18 @@ const historyIn = (store: Store, everyMs: number, warn: (text: string) => void):
   const current = Ref(None<Measured>())
   const waiting = Ref(List<Measured>([]))
   const wroteAt = Ref(performance.now())
+  const turnOff = (why: string): void => {
+    off.set(Option(why))
+    store.close()
+    warn(`no history is kept until the next start: ${why}`)
+  }
   const write = (): void => {
     const samples = waiting.get()
     wroteAt.set(performance.now())
     if (samples.isEmpty || off.get().isSome()) return
     waiting.set(List([]))
     store.add(samples.toArray()).fold(
-      (e) => {
-        const why = `history.db can't be written: ${e.message}`
-        off.set(Option(why))
-        store.close()
-        warn(`no history is kept until the next start: ${why}`)
-      },
+      (e) => turnOff(`history.db can't be written: ${e.message}`),
       () => kept.set(store.kept()),
     )
   }
@@ -85,6 +93,17 @@ const historyIn = (store: Store, everyMs: number, warn: (text: string) => void):
       if (performance.now() - wroteAt.get() >= everyMs) write()
     },
     state: () => ({ kept: kept.get(), off: off.get() }),
+    epoch: store.epoch,
+    after: (seq, most) => {
+      if (off.get().isSome()) return []
+      return store.after(seq, most).fold(
+        (e) => {
+          turnOff(`history.db can't be read: ${e.message}`)
+          return []
+        },
+        (samples) => samples,
+      )
+    },
     close: () => {
       endMinute()
       write()

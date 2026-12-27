@@ -12,7 +12,7 @@ import { afterAll, vi } from "vitest"
 
 import { nodeCommand } from "../src/command"
 import { saveConfig } from "../src/config"
-import type { Order, OrderResult } from "../src/contract"
+import type { HistoryRequest, Order, OrderResult, Sample } from "../src/contract"
 import { type Places, placesIn } from "../src/files"
 import type { RootTools } from "../src/root"
 
@@ -145,7 +145,26 @@ export type FakeHub = {
   readonly results: Array<OrderResult>
   /** Answers in place of the hub, while it is set. */
   answer: ((req: IncomingMessage, res: ServerResponse) => void) | null
+  /** Each request of a history. They are not in `seen`. */
+  readonly histories: Array<HistoryRequest>
+  /** For each epoch, how far this hub is. */
+  readonly keptUpTo: Map<string, number>
+  /** What it says to one in place of that, while it is set: a status, an answer, or nothing at all with null. */
+  onHistory: ((r: HistoryRequest) => unknown) | null
   readonly close: () => void
+}
+const tellHistory = (hub: FakeHub, r: HistoryRequest, res: ServerResponse): void => {
+  hub.histories.push(r)
+  if (hub.onHistory === null) {
+    const last = r.samples.at(-1) as Sample | undefined
+    const upTo = Math.max(hub.keptUpTo.get(r.epoch) ?? 0, last?.seq ?? 0)
+    hub.keptUpTo.set(r.epoch, upTo)
+    res.end(JSON.stringify({ historyVersion: 1, epoch: r.epoch, upTo }))
+    return
+  }
+  const said = hub.onHistory(r)
+  if (typeof said === "number") res.writeHead(said).end()
+  else if (said !== null) res.end(JSON.stringify(said))
 }
 export const fakeHub = async (): Promise<FakeHub> => {
   const server = createServer((req, res) => {
@@ -153,6 +172,7 @@ export const fakeHub = async (): Promise<FakeHub> => {
     req.on("data", (b: Buffer) => parts.push(b))
     req.on("end", () => {
       const body = JSON.parse(Buffer.concat(parts).toString("utf8")) as Seen["body"]
+      if (req.url === "/v1/history") return tellHistory(hub, body as unknown as HistoryRequest, res)
       hub.seen.push({ path: req.url ?? "", auth: req.headers.authorization, body })
       if (hub.answer !== null) return hub.answer(req, res)
       if (req.url === "/v1/join") return res.end(JSON.stringify({ credential: CREDENTIAL }))
@@ -168,11 +188,21 @@ export const fakeHub = async (): Promise<FakeHub> => {
   }
   undo.push(close)
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
-  const hub: FakeHub = { url, seen: [], orders: [], results: [], answer: null, close }
+  const hub: FakeHub = {
+    url,
+    seen: [],
+    orders: [],
+    results: [],
+    answer: null,
+    ...{ histories: [], keptUpTo: new Map(), onHistory: null },
+    close,
+  }
   return hub
 }
 export const joined = (p: Places, hub: string): Places => {
   saveConfig(p, { hub, host: HOST_NAME, credential: CREDENTIAL }).orThrow()
+  // No test asks the real tools of this machine.
+  put(join(p.config, "local.json"), `{"localVersion":1,"tools":false}`)
   return p
 }
 

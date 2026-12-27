@@ -9,7 +9,7 @@ import type { DatabaseSync } from "node:sqlite"
 
 import { type Either, Left, Option, Right, Try } from "functype"
 
-import { idIn, type Sample } from "./contract"
+import { idIn, type Sample, sampleIn } from "./contract"
 import { because, createOnce, isAnothers, makeOwnDir, OTHERS_WRITE, type Places } from "./files"
 import { oneFolderFault } from "./folders"
 
@@ -23,6 +23,8 @@ export type Store = {
   readonly kept: () => number
   /** Adds all of these, and drops what is past the limit, or does neither. */
   readonly add: (samples: ReadonlyArray<Measured>) => Either<Error, void>
+  /** The oldest of those after this one, and no more than so many. */
+  readonly after: (seq: number, most: number) => Either<Error, ReadonlyArray<Sample>>
   readonly close: () => void
 }
 /** Why there is no store, and whether the file is one to throw away. */
@@ -92,6 +94,15 @@ const atIn = (text: unknown): Option<number> =>
     .toOption()
     .filter(Number.isSafeInteger)
 
+/** One that is no good goes as an empty one from long ago, so that the hub passes over it and is not held up by it. */
+const rowIn = ({ seq, sample }: Readonly<Record<string, unknown>>): Sample => {
+  const empty: Sample = { seq: Number(seq), at: 0, cpu: null, ram: null, disk: null, gpu: null, vram: null }
+  return Try(() => JSON.parse(String(sample)) as object)
+    .toOption()
+    .flatMap((v) => sampleIn({ ...v, seq }).toOption())
+    .getOrElse(() => empty)
+}
+
 const storeOf = (db: DatabaseSync, epoch: string): Store => ({
   epoch,
   newestAt: Option(db.prepare("SELECT sample FROM sample ORDER BY seq DESC LIMIT 1").get()?.sample).flatMap(atIn),
@@ -104,6 +115,10 @@ const storeOf = (db: DatabaseSync, epoch: string): Store => ({
       db.exec(`DELETE FROM sample WHERE seq <= (SELECT max(seq) FROM sample) - ${MOST_KEPT}`)
       db.exec("COMMIT")
     }).toEither(whyOf),
+  after: (seq, most) =>
+    Try(() =>
+      db.prepare("SELECT seq, sample FROM sample WHERE seq > ? ORDER BY seq LIMIT ?").all(seq, most).map(rowIn),
+    ).toEither(whyOf),
   close: () => void Try(() => db.close()),
 })
 const openOnce = (path: string): Either<Fault, Store> => {

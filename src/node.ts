@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 
 import type { HostReading } from "fleet-collector"
-import { type Either, List, Map, None, Option, Ref, Set, type Wire } from "functype"
+import { type Either, List, Map, None, Option, Ref, Set, Try, type Wire } from "functype"
 
 import { aboutNode, PROGRAM_VERSION } from "./about"
 import { append, type Approved, type AuditLine, claim, claims, dropOldClaims, isHeld, readAudit } from "./audit"
@@ -29,18 +29,20 @@ import {
   type SyncAnswer,
   syncAnswerIn,
 } from "./contract"
-import { type Places, replaceOwn } from "./files"
+import { because, type Places, replaceOwn } from "./files"
 import type { Verb } from "./helper"
 import { type History, noHistory, openHistory, WRITE_EVERY_MS } from "./history"
 import { ask, LIMIT_MS } from "./hub"
 import { type Ended, runJob } from "./job"
-import { loadLocal } from "./local"
+import { loadLocal, type Local } from "./local"
 import { log } from "./log"
 import { loadOutbox, saveOutbox } from "./outbox"
 import { askForSwitch, loadPointer, type Pointer } from "./pointer"
 import { type Job, loadPolicy, mayDo, type Policy } from "./policy"
 import { helperVersion, isUpdating, ROOT_TOOLS, rootFault, type RootTools, runRoot } from "./root"
 import { dropVersion, FETCH_MS, keepOnly, stage } from "./stage"
+import { openTelling, TELLING_LIMITS, type TellingLimits } from "./telling"
+import { takeInventory } from "./tools"
 import { forgetUpdate, noteUpdate, updateNoted } from "./updating"
 import { compareVersions } from "./version"
 
@@ -61,11 +63,14 @@ export type Limits = {
   readonly stagedMs: number
   /** How often the history is written. */
   readonly historyMs: number
-}
+  /** How often it is looked at which tools the machine has. */
+  readonly toolsMs: number
+} & TellingLimits
 const LIMITS: Limits = {
   ...{ updateMs: OS_UPDATE_MOST_MS, commandMs: RUN_COMMAND_MOST_MS, graceMs: 30_000 },
   ...{ rebootMs: 30_000, quietMs: 5 * 60_000, fetchMs: FETCH_MS, stagedMs: 10_000 },
-  historyMs: WRITE_EVERY_MS,
+  ...{ historyMs: WRITE_EVERY_MS, toolsMs: 6 * 60 * 60_000 },
+  ...TELLING_LIMITS,
 }
 
 export type NodeStatus = Wire<{
@@ -78,8 +83,8 @@ export type NodeStatus = Wire<{
   readonly reading: string | null
   /** Why the node takes no orders, or null when it does. */
   readonly ordersOff: string | null
-  /** The samples that are kept, and why none are added. Not there on trial, or from 0.1.0. */
-  readonly history?: { readonly kept: number; readonly off: string | null }
+  /** The samples that are kept, why none are added, and why the hub hasn't got them. Not there on trial, or from 0.1.0. */
+  readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
 }>
 export const statusPath = (places: Places): string => join(places.state, "status.json")
 
@@ -201,25 +206,71 @@ export const openNode = ({
   const pointerNow = (): Option<Pointer> => loadPointer(places).toOption()
   /** None while this version may still be taken back: until then it does only what 0.1.0 does. */
   const history = Ref(None<History>())
+  const local = Ref(None<Local>())
+  const telling = openTelling(limits, (text) => log.warn(text))
+  /** Ends a tool that is asked for its version just then. */
+  const noMoreTools = new AbortController()
+  const lookingAtTools = Ref(None<Promise<void>>())
+  const nextTools = Ref(0)
+  const mayLook = (): boolean => !isBusy() && !isStopping.get() && !isLeaving.get()
+  /** Beside the syncs, and never while something runs. What is cut short is done again after the next sync. */
+  const lookAtTools = (): void => {
+    if (lookingAtTools.get().isSome() || performance.now() < nextTools.get() || !mayLook()) return
+    const isOn = local.get().exists((l) => l.tools)
+    const look = takeInventory(now(), isOn, mayLook, noMoreTools.signal).then(
+      (found) => {
+        found.forEach((inventory) => {
+          nextTools.set(performance.now() + limits.toolsMs)
+          telling.has(inventory)
+        })
+        lookingAtTools.set(None())
+      },
+      (e: unknown) => {
+        nextTools.set(performance.now() + limits.toolsMs)
+        log.warn(`it can't be told which tools are here: ${because(e as Error).message}`)
+        lookingAtTools.set(None())
+      },
+    )
+    lookingAtTools.set(Option(look))
+  }
+  const broke = (e: Error): void => {
+    const why = `it broke (${because(e).message})`
+    history.set(Option(noHistory(why)))
+    log.warn(`no history is kept until the next start: ${why}`)
+  }
+  /** Caught here, whatever comes of it: a history is never worth a sync, an order or a stop. A fault turns it off. */
+  const withHistory = (use: (h: History) => void): void =>
+    history.get().forEach((h) => Try(() => use(h)).fold(broke, () => undefined))
+  /** After a good sync. Nothing waits for it. */
+  const tellMore = (config: NodeConfig): void =>
+    withHistory((h) => {
+      if (isStopping.get() || isLeaving.get()) return
+      lookAtTools()
+      telling.go(config, h)
+    })
   /** With no launcher there is nothing to be taken back to. With one, an `update.json` that can't be read says nothing. */
   const isOnTrial = (): boolean =>
     loadPointer(places).fold(
       () => launcher.isSome(),
       ({ trial }) => trial.exists((t) => t.version === PROGRAM_VERSION),
     )
-  const goFurther = (): void => {
-    if (history.get().isSome() || isOnTrial()) return
-    const opened = loadLocal(places).fold(
+  const startHistory = (): History => {
+    const read = loadLocal(places)
+    local.set(read.toOption())
+    return read.fold(
       (e) => {
         log.warn(e.message)
         return noHistory(e.message)
       },
-      (local) =>
-        local.history
+      (l) =>
+        l.history
           ? openHistory(places, limits.historyMs, (text) => log.warn(text))
           : noHistory("local.json turns it off"),
     )
-    history.set(Option(opened))
+  }
+  const goFurther = (): void => {
+    if (history.get().isSome() || isOnTrial()) return
+    Try(() => history.set(Option(startHistory()))).fold(broke, () => undefined)
   }
   /** The last update that this run knows to be told, so that the log is not read through after every sync. */
   const lastSettled = Ref(None<string>())
@@ -558,7 +609,7 @@ export const openNode = ({
   const readingOf = (host: string): Promise<Option<HostReading>> =>
     read(host).then(
       (r) => {
-        history.get().forEach((h) => h.take(r))
+        withHistory((h) => h.take(r))
         return Option(r)
       },
       () => None(),
@@ -571,10 +622,10 @@ export const openNode = ({
       ordersOff: ordersOff.get().orNull(),
       ...history
         .get()
-        .map((h) => h.state())
+        .flatMap((h) => Try(() => h.state()).toOption())
         .fold(
           () => ({}),
-          ({ kept, off }) => ({ history: { kept, off: off.orNull() } }),
+          ({ kept, off }) => ({ history: { kept, off: off.orNull(), notTold: telling.fault().orNull() } }),
         ),
     }
     void replaceOwn(statusPath(places), status, false).tapLeft((e) =>
@@ -607,6 +658,7 @@ export const openNode = ({
     const asked = await handle(value.orders, host)
     wasHeard.set(true)
     note(None(), Option(value.reading))
+    tellMore({ hub, host, credential })
     if (asked.isDue && !isStopping.get()) await exchange({ hub, host, credential }, asked.reading)
   }
   const sync = async (): Promise<void> => {
@@ -622,7 +674,8 @@ export const openNode = ({
   }
   const close = async (): Promise<void> => {
     isStopping.set(true)
-    history.get().forEach((h) => h.close())
+    noMoreTools.abort()
+    withHistory((h) => h.close())
     ownUpdate.get().forEach((letGo) => letGo())
     await running.get().foldAsync(
       () => undefined,
@@ -631,6 +684,8 @@ export const openNode = ({
         return over
       },
     )
+    await telling.close()
+    await lookingAtTools.get().getOrElse(() => Promise.resolve())
   }
   start()
   void policyNow()

@@ -121,11 +121,14 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 { "localVersion": 1, "history": true }
 ```
 
-- **`history`** is on when it is left out, or when there is no file. The node then keeps one sample a minute of how busy the machine was: the processor, the memory, the disk and the graphics card, each as a share from 0 to 100. The samples stay on this machine.
+- **`history`** is on when it is left out, or when there is no file. The node then keeps one sample a minute of how busy the machine was: the processor, the memory, the disk and the graphics card, each as a share from 0 to 100. The hub is told them once a minute, when there are new ones.
 - **It is written every 5 minutes** and when the node stops, so that a flash card lasts. A crash loses at most those 5 minutes. The newest 14 days are kept.
-- **`tools` and `heal`** may be there too, for a later version. This one only checks that they are `true` or `false`, and a list.
+- **`tools`** is on too when it is left out. After the first good request and every 6 hours, the node asks each tool of a fixed list for its version: `node`, `npm`, `pnpm`, `bun`, `deno`, `git`, `gh`, `docker`, `podman`, `ollama`, `claude`, `codex`, `python3`, `uv`, `rustc` and `tailscale`. It runs `<tool> --version` in `/`, with the node's own `PATH`, one at a time and never while a job or a command runs. Only the name and the version number leave the machine.
+- **A tool counts only when that ends with exit code 0.** So one that isn't on the `PATH` of the service is not told, and a folder that pins another version may use another than the one that is told.
+- **The hub is told the release of the system as well,** also with `"tools": false`.
+- **`heal`** may be there too, for a later version. This one only checks that it is a list.
 - **A key that isn't known is passed over,** and `fleet-node status` names it. A file that isn't right turns all of this off, and `status` says why.
-- **No fault in it stops a sync, an order or an update.** A `history.db` that is broken is thrown away and made again. When it can't be used, no history is kept until the node starts again, and `status` says why.
+- **No fault in it stops a sync, an order or an update.** A hub that doesn't know the history is asked again in an hour, and after any other fault the node waits a minute. A `history.db` that is broken is thrown away and made again. When it can't be used, no history is kept until the node starts again, and `status` says why.
 - **A version of `fleet-node` that is still on trial keeps no history.** It starts once the version has proven itself.
 
 ## The five actions that a person approves
@@ -278,4 +281,4 @@ It needs the launcher, so first [keep it running](#keep-it-running). What a pers
 
 It runs on Linux and macOS only, as your own user. It can't update macOS.
 
-`fleet-node/contract` also has the messages of a history: how busy the machine was, which tools it has, and how its own rules are doing. No version sends them yet.
+It has no rules yet by which a machine mends itself, though `fleet-node/contract` can already tell of them.

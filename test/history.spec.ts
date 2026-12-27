@@ -1,21 +1,36 @@
 /** One sample a minute, from readings with made-up times. */
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { setTimeout as wait } from "node:timers/promises"
 
 import type { HostReading } from "fleet-collector"
 import { None, Option } from "functype"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { PROGRAM_VERSION } from "../src/about"
-import { sampleIn } from "../src/contract"
+import { type Sample, sampleIn } from "../src/contract"
 import type { Places } from "../src/files"
 import { openHistory, sampleOf, WRITE_EVERY_MS } from "../src/history"
-import { localPath } from "../src/local"
-import { type NodeStatus, openNode, statusPath } from "../src/node"
+import { loadLocal, localPath } from "../src/local"
+import { type Limits, type NodeStatus, openNode, statusPath } from "../src/node"
 import { pointerPath } from "../src/pointer"
 import { storePath } from "../src/store"
-import { call, fakeHub, joined, places, put, reading, refresh, writePolicy } from "./fixture"
+import {
+  call,
+  fakeHub,
+  jobOrder,
+  joined,
+  places,
+  program,
+  put,
+  reading,
+  refresh,
+  script,
+  tempHome,
+  writePolicy,
+} from "./fixture"
 
 const T = 29_000_000 * 60_000
 const LONG = 60 * 60_000
@@ -130,6 +145,19 @@ describe("the history", () => {
     expect([history.state().kept, history.state().off.orNull()]).toEqual([0, why])
     expect(kept(p)).toEqual([])
   })
+  it("turns itself off when it can't be read, and says so once", () => {
+    const { p, warn, history } = world(places(), 0)
+    history.take(at(0))
+    history.take(at(60_000))
+    expect(history.after(0, 9).map((s) => s.at - T)).toEqual([0])
+    const other = new DatabaseSync(storePath(p))
+    other.exec("DROP TABLE sample")
+    other.close()
+    expect([history.after(0, 9), history.after(0, 9)]).toEqual([[], []])
+    expect(warn.mock.calls).toEqual([
+      ["no history is kept until the next start: history.db can't be read: SQLite error 1"],
+    ])
+  })
   it("is off, and says so once, when there is no store", () => {
     const none = vi.spyOn(process, "getBuiltinModule").mockReturnValue(undefined)
     const { p, warn, history } = world()
@@ -148,14 +176,20 @@ const pointAt = (p: Places, trial: object | null): void => {
   mkdirSync(p.state, { recursive: true, mode: 0o700 })
   put(pointerPath(p), JSON.stringify({ ...plain, trial }))
 }
-const node = async (launcher = None<number>(), local = "") => {
+const node = async (launcher = None<number>(), local = "", limits: Partial<Limits> = {}) => {
   const hub = await fakeHub()
   const p = joined(places(), hub.url)
   writePolicy(p)
   if (local !== "") put(localPath(p), local)
+  // With tools on, only made-up ones may be on the PATH.
+  const isAsked = loadLocal(p).fold(
+    () => false,
+    (l) => l.tools,
+  )
+  if (isAsked && !process.env.PATH?.startsWith(tmpdir())) throw new Error("this test would ask the real tools")
   const minute = { now: 0 }
   const read = (host: string) => Promise.resolve({ ...at(minute.now * 60_000), host })
-  const open = () => openNode({ places: p, read, launcher, limits: { historyMs: 0 } })
+  const open = () => openNode({ places: p, read, launcher, limits: { historyMs: 0, ...limits } })
   const statusIs = () => JSON.parse(readFileSync(statusPath(p), "utf8")) as NodeStatus
   return { hub, p, open, minute, statusIs }
 }
@@ -181,7 +215,7 @@ describe("a node that keeps a history", () => {
     expect((await call(w.p, "status")).out).toContain("history   none yet")
     pointAt(w.p, null)
     await n.sync()
-    expect(w.statusIs().history).toEqual({ kept: 0, off: null })
+    expect(w.statusIs().history).toEqual({ kept: 0, off: null, notTold: null })
     await n.close()
     expect(kept(w.p)).toHaveLength(1)
   })
@@ -189,7 +223,7 @@ describe("a node that keeps a history", () => {
     const w = await node(Option(1))
     pointAt(w.p, { ...TRIAL, version: "9.9.9" })
     await w.open().sync()
-    expect(w.statusIs().history).toEqual({ kept: 0, off: null })
+    expect(w.statusIs().history).toEqual({ kept: 0, off: null, notTold: null })
   })
   it("makes nothing while it can't tell whether it is on trial", async () => {
     const w = await node(Option(1))
@@ -199,7 +233,7 @@ describe("a node that keeps a history", () => {
     expect(existsSync(w.p.data)).toBe(false)
   })
   it.each([
-    ["it is turned off", `{"localVersion":1,"history":false}`, "local.json turns it off"],
+    ["it is turned off", `{"localVersion":1,"history":false,"tools":false}`, "local.json turns it off"],
     ["local.json is no good", `{`, "local.json can't be used: "],
   ])("makes nothing when %s, and still syncs and takes orders", async (_, local, why) => {
     const w = await node(None(), local)
@@ -226,11 +260,118 @@ describe("a node that keeps a history", () => {
     expect(w.statusIs()).toMatchObject({ why: null, history: { kept: 0, off: expect.any(String) } })
   })
   it("names in `status` what it doesn't know in local.json, and says when the file is no good", async () => {
-    const w = await node(None(), `{"localVersion":1,"later":1}`)
+    const w = await node(None(), `{"localVersion":1,"tools":false,"later":1}`)
     expect((await call(w.p, "status")).out).toContain("ignored   later in local.json (this version doesn't know it)")
     put(localPath(w.p), "{")
     expect((await call(w.p, "status")).out).toContain(
       "local     nothing is done of its own accord: local.json can't be used",
     )
+  })
+})
+
+const FAST = { tellMs: 0 }
+const TOOLS_ON = `{"localVersion":1}`
+/** One made-up tool on the PATH, which writes down that it ran. */
+const oneTool = () => {
+  const dir = tempHome()
+  program(join(dir, "git"), `echo x >>'${dir}/ran'; echo git version 2.43.0`)
+  vi.stubEnv("PATH", dir)
+  return () => (existsSync(join(dir, "ran")) ? readFileSync(join(dir, "ran"), "utf8").length / 2 : 0)
+}
+describe("a node that tells its history", () => {
+  afterEach(() => void vi.unstubAllEnvs())
+  it("tells the hub its samples and what the machine has, with the epoch of its database", async () => {
+    const ran = oneTool()
+    const w = await node(None(), TOOLS_ON, FAST)
+    const n = w.open()
+    await vi.waitFor(async () => {
+      w.minute.now += 1
+      await n.sync()
+      expect(w.hub.histories.flatMap((r) => r.samples).length).toBeGreaterThan(1)
+      expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true)
+    })
+    await n.close()
+    expect(w.hub.histories[0]?.samples).toEqual([])
+    const seqs = w.hub.histories.flatMap((r) => r.samples).map((s) => (s as Sample).seq)
+    expect(seqs).toEqual(seqs.map((_, i) => i + 1))
+    const has = w.hub.histories.flatMap((r) => (r.inventory === null ? [] : [r.inventory]))
+    expect(has).toEqual([
+      { at: expect.any(Number), osRelease: expect.any(String), tools: [{ name: "git", version: "2.43.0" }] },
+    ])
+    expect(ran()).toBe(1)
+    const db = new DatabaseSync(storePath(w.p), { readOnly: true })
+    expect(new Set(w.hub.histories.map((r) => r.epoch))).toEqual(
+      new Set([db.prepare("SELECT epoch FROM about").get()?.epoch]),
+    )
+    db.close()
+  })
+  it("never lets a sync wait for it, nor a stop", async () => {
+    const w = await node(None(), "", FAST)
+    w.hub.onHistory = () => null
+    const n = w.open()
+    const began = performance.now()
+    for (let i = 0; i < 3; i += 1) await n.sync()
+    await n.close()
+    expect(performance.now() - began).toBeLessThan(5000)
+    expect([w.hub.seen.length, w.hub.histories.length]).toEqual([3, 1])
+  })
+  it("tells nothing while on trial, or while the hub doesn't take its syncs", async () => {
+    const ran = oneTool()
+    const w = await node(Option(1), TOOLS_ON, FAST)
+    pointAt(w.p, TRIAL)
+    const n = w.open()
+    await n.sync()
+    pointAt(w.p, null)
+    w.hub.answer = (_, res) => res.writeHead(500).end()
+    await n.sync()
+    // Time enough for a request that should not have been made.
+    await wait(300)
+    await n.close()
+    expect([w.hub.histories, ran()]).toEqual([[], 0])
+  })
+  it("asks no tool while a job runs, and asks once it has ended", async () => {
+    const ran = oneTool()
+    const w = await node(None(), TOOLS_ON, FAST)
+    const dir = tempHome()
+    writePolicy(w.p, {
+      wait: script(
+        `setTimeout(process.exit, 15000); setInterval(() => require("fs").existsSync("${dir}/go") && process.exit(0), 20)`,
+      ),
+    })
+    w.hub.orders.push(jobOrder("wait"))
+    const n = w.open()
+    await n.sync()
+    await n.sync()
+    expect(ran()).toBe(0)
+    put(join(dir, "go"), "")
+    await vi.waitFor(async () => {
+      await n.sync()
+      expect(ran()).toBe(1)
+    }, 10_000)
+    await n.close()
+  })
+  it("says in `status` why the hub hasn't got it, and goes on with the rest", async () => {
+    const w = await node(None(), "", FAST)
+    w.hub.onHistory = () => 404
+    const n = w.open()
+    await vi.waitFor(async () => {
+      await n.sync()
+      expect(w.statusIs()).toMatchObject({ why: null, history: { off: null, notTold: "the hub takes no history" } })
+    })
+    await n.close()
+    expect((await call(w.p, "status")).out).toContain(
+      "history   samples kept on this machine: 0. Not told to the hub: the hub takes no history",
+    )
+  })
+  it("still tells what the machine has when it keeps no history", async () => {
+    oneTool()
+    const w = await node(None(), `{"localVersion":1,"history":false}`, FAST)
+    const n = w.open()
+    await vi.waitFor(async () => {
+      await n.sync()
+      expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true)
+    })
+    await n.close()
+    expect(w.hub.histories.flatMap((r) => r.samples)).toEqual([])
   })
 })
