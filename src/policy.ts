@@ -5,7 +5,7 @@ import { MOST_AHEAD_MS } from "fleet-collector"
 import { type Either, Left, List, None, Option, Right } from "functype"
 
 import { type Action, type HighAction, isHigh, JOB, type Order } from "./contract"
-import { createOwn, jsonIn, type Places, readOwn } from "./files"
+import { createOwn, loadOwn, passes, type Places } from "./files"
 
 export type Job = {
   readonly program: string
@@ -70,28 +70,17 @@ export const policyIn = (v: unknown): Either<Error, Policy> => {
   if (HIGH.some((a) => actions[a] === "allow"))
     return Left(new Error(`${HIGH.slice(0, -1).join(", ")} and ${HIGH.at(-1)} can only be "deny" or "approve"`))
   if (!isObject(jobs)) return Left(new Error("jobs must be an object"))
-  return List(Object.entries(jobs))
-    .toArray()
-    .map(([name, job]) => jobFault(name, job))
-    .reduce((first, fault) => first.orElse(() => fault), None<string>())
-    .fold<Either<Error, Policy>>(
-      () =>
-        Right({
-          allowed: ACTIONS.filter((a) => actions[a] === wordFor(a)),
-          jobs: Object.entries(jobs).map(([name, job]) => [name, jobFrom(job)] as const),
-          unknown: unknownIn(actions),
-        }),
-      (why) => Left(new Error(why)),
-    )
+  const faults = List(Object.entries(jobs)).flatMap(([name, job]) => jobFault(name, job).toList())
+  return passes(faults.headOption()).map(() => ({
+    allowed: ACTIONS.filter((a) => actions[a] === wordFor(a)),
+    jobs: Object.entries(jobs).map(([name, job]) => [name, jobFrom(job)] as const),
+    unknown: unknownIn(actions),
+  }))
 }
 
 export const policyPath = (places: Places): string => join(places.config, "policy.json")
 /** Read again for each order, so a change counts from the next one on. */
-export const loadPolicy = (places: Places): Either<Error, Policy> =>
-  readOwn(policyPath(places), false)
-    .flatMap(jsonIn)
-    .flatMap(policyIn)
-    .mapLeft((e) => new Error(`policy.json can't be used: ${e.message}`))
+export const loadPolicy = (places: Places): Either<Error, Policy> => loadOwn(policyPath(places), false, policyIn)
 /** Everything is off in it. False when there is one already, which is then left as it is. */
 export const firstPolicy = (places: Places): Either<Error, boolean> =>
   createOwn(policyPath(places), {

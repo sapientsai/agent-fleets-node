@@ -174,17 +174,12 @@ export const openNode = ({
     log.error(`it takes no orders: ${why}`)
   }
   const write = (line: AuditLine): boolean =>
-    append(places, line).fold(
-      (e) => {
-        turnOff(e.message)
-        return false
-      },
-      () => true,
-    )
+    append(places, line)
+      .tapLeft((e) => turnOff(e.message))
+      .isRight()
   const save = (): void =>
-    saveOutbox(places, outbox.get().toArray()).fold(
-      (e) => log.warn(`outbox.json can't be written: ${e.message}`),
-      () => undefined,
+    void saveOutbox(places, outbox.get().toArray()).tapLeft((e) =>
+      log.warn(`outbox.json can't be written: ${e.message}`),
     )
   const finish = (result: OrderResult): void => {
     // Also when it can't be written: the hub should still hear what happened.
@@ -238,11 +233,9 @@ export const openNode = ({
             .concat(own.flatMap((p) => p.last.map((c) => c.id)).toArray()),
         )
         const open = seen.toArray().filter((id) => !done.has(id) && !mine.get().has(id) && !later.has(id))
-        const [held, left] = [
-          open.filter((id) => isHeld(places, id, now())),
-          open.filter((id) => !isHeld(places, id, now())),
-        ]
-        othersHold.set(held.length > 0)
+        // Looked at once each, since one can end meanwhile and would then be neither, or both.
+        const [held, left] = List(open).partition((id) => isHeld(places, id, now()))
+        othersHold.set(!held.isEmpty)
         left.forEach((id) =>
           finish(
             settled(
@@ -274,13 +267,9 @@ export const openNode = ({
 
   /** Whether this process is the one that may go on with it. */
   const takes = (id: string): boolean => {
-    const isMine = claim(places, id).fold(
-      (e) => {
-        turnOff(e.message)
-        return false
-      },
-      (made) => made,
-    )
+    const isMine = claim(places, id)
+      .tapLeft((e) => turnOff(e.message))
+      .getOrElse(() => false)
     known.set(known.get().add(id))
     if (isMine) mine.set(mine.get().add(id))
     return isMine
@@ -336,10 +325,7 @@ export const openNode = ({
       tools,
       now,
     )
-    noteUpdate(places, order.id, pid).fold(
-      (e) => log.warn(`os-update.json can't be written: ${e.message}`),
-      () => undefined,
-    )
+    void noteUpdate(places, order.id, pid).tapLeft((e) => log.warn(`os-update.json can't be written: ${e.message}`))
     // With no word to the hub: the node tells it when it has started again and the update is over.
     ownUpdate.set(Option(() => letGo(None())))
     void ended.then((result) => finish({ id: order.id, ...result }))
@@ -516,14 +502,13 @@ export const openNode = ({
   const handle = async (given: SyncAnswer["orders"], host: string): Promise<Soon> => {
     if (ordersOff.get().isSome()) return LATER
     noteBad(given.filter((v) => idIn(v).isNone()))
-    const fresh = given.filter((v) => idIn(v).exists((id) => !known.get().has(id)))
-    fresh.forEach((v) =>
-      orderIn(v).fold(
-        (e) => idIn(v).forEach((id) => (mayGoOn(id) ? refuse(id, `it is not a good order: ${e.message}`) : undefined)),
-        () => undefined,
-      ),
+    const fresh = given
+      .filter((v) => idIn(v).exists((id) => !known.get().has(id)))
+      .map((v) => [idIn(v), orderIn(v)] as const)
+    fresh.forEach(([id, read]) =>
+      read.tapLeft((e) => id.filter(mayGoOn).forEach((bad) => refuse(bad, `it is not a good order: ${e.message}`))),
     )
-    const orders = fresh.flatMap((v) => orderIn(v).toOption().toArray()).toSorted((a, b) => a.issuedAt - b.issuedAt)
+    const orders = fresh.flatMap(([, read]) => read.toOption().toArray()).toSorted((a, b) => a.issuedAt - b.issuedAt)
     return orders.reduce<Promise<Soon>>(async (before, order) => {
       const so = await before
       if (!mayGoOn(order.id)) return so
@@ -546,9 +531,8 @@ export const openNode = ({
       ...{ statusVersion: 1, at: now(), why: why.orNull(), reading: reading.orNull() },
       ordersOff: ordersOff.get().orNull(),
     }
-    replaceOwn(statusPath(places), status, false).fold(
-      (e) => log.warn(`status.json can't be written: ${e.message}`),
-      () => undefined,
+    void replaceOwn(statusPath(places), status, false).tapLeft((e) =>
+      log.warn(`status.json can't be written: ${e.message}`),
     )
     if (lastWhy.getAndSet(why).orNull() !== why.orNull()) log.info(why.getOrElse(() => "the hub answers"))
   }
