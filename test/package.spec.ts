@@ -64,7 +64,10 @@ describe("the source", () => {
   })
   it("keeps the contract and the fixtures clear of files, programs and the network", () => {
     const asked = ["contract", "fixtures"].map((f) => askedFor(readFileSync(`src/${f}.ts`, "utf8")).toSorted())
-    expect(asked).toEqual([["fleet-collector", "functype", "node:buffer", "node:crypto"], ["./contract"]])
+    expect(asked).toEqual([
+      ["fleet-collector", "functype", "node:buffer", "node:crypto"],
+      ["./contract", "functype"],
+    ])
   })
 })
 

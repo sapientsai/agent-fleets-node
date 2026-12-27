@@ -30,7 +30,7 @@ fleet-node status   # what it may do, and how its last request went
 With each request the node sends its last reading of the hardware, the results that the hub doesn't have yet, and this of itself:
 
 - its version, the version of Node, the system and the kind of processor,
-- which helper is there, if any, and whether an update of `fleet-node` is under way,
+- which helper is there, if any, which one this version would install, and whether an update of `fleet-node` is under way,
 - which actions it can do. An update of `fleet-node` is one only when the launcher started it. What it **may** do is in `policy.json`, and the hub is not told that.
 
 ## Keep it running
@@ -259,3 +259,5 @@ It needs the launcher, so first [keep it running](#keep-it-running). What a pers
 ## What it doesn't do yet
 
 It runs on Linux and macOS only, as your own user. It can't update macOS.
+
+`fleet-node/contract` also has the messages of a history: how busy the machine was, which tools it has, and how its own rules are doing. No version sends them yet.

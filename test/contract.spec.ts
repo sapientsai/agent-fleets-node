@@ -10,8 +10,12 @@ import {
   batchBytes,
   batchChallenge,
   batchIn,
+  healIn,
   type HighAction,
+  historyAnswerIn,
+  historyRequestIn,
   idIn,
+  inventoryIn,
   isHigh,
   isNear,
   joinAnswerIn,
@@ -19,13 +23,17 @@ import {
   MOST_AT_ONCE,
   MOST_BATCH,
   MOST_BODY_BYTES,
+  MOST_RULES,
+  MOST_SAMPLES,
   MOST_TAIL_BYTES,
   MOST_TEXT_BYTES,
+  MOST_TOOLS,
   nodeInfoIn,
   orderIn,
   OS_UPDATE_MOST_MS,
   resultIn,
   RUN_COMMAND_MOST_MS,
+  sampleIn,
   signedArgs,
   syncAnswerIn,
   type SyncRequest,
@@ -59,6 +67,11 @@ const FAILED = { ...DONE, state: "failed", why: "it ended with 3", exitCode: 3 }
 const REFUSED = { ...DONE, state: "refused", why: "denied here", exitCode: null, startedAt: null, tail: null }
 const SYNC = { syncVersion: 1, reading: null, results: [] }
 const ANSWER = { reading: "none", orders: [] }
+const SAMPLE = { seq: 1, at: AT, cpu: 12.5, ram: 0, disk: 100, gpu: null, vram: null }
+const TOOL = { name: "node", version: "24.15.0" }
+const INVENTORY = { at: AT, osRelease: "Debian GNU/Linux 13 (trixie)", tools: [TOOL] }
+const RULE = { name: "web-is-up", state: "failing", failures: 2, ranToday: 1, lastRanAt: AT }
+const HISTORY = { historyVersion: 1, epoch: ID, samples: [], inventory: null, heal: null }
 const JOIN = { joinVersion: 1, token: SECRET, host: "box-a" }
 
 /** Why it was refused, or null when it was taken. */
@@ -79,6 +92,10 @@ const KINDS = [
   ["a sync request", syncRequestIn, SYNC, false],
   ["a sync answer", syncAnswerIn, ANSWER, false],
   ["what a node says of itself", nodeInfoIn, nodes[0]!, false],
+  ["a request for the history", historyRequestIn, HISTORY, false],
+  ["an answer to it", historyAnswerIn, { historyVersion: 1, epoch: ID, upTo: 7 }, false],
+  ["a sample", sampleIn, SAMPLE, false],
+  ["what a machine has", inventoryIn, INVENTORY, false],
   ["a join request", joinRequestIn, JOIN, NO_OTHER],
   ["a join answer", joinAnswerIn, { credential: SECRET }, NO_OTHER],
 ] as const
@@ -555,5 +572,135 @@ describe("tailOf", () => {
     const largest = { ...FAILED, why: '"'.repeat(200), tail: "\u0000".repeat(MOST_TAIL_BYTES) }
     expect(why(resultIn(largest))).toBeNull()
     expect(JSON.stringify({ ...SYNC, results: [largest] }).length + 64 * 1024).toBeLessThan(MOST_BODY_BYTES)
+  })
+})
+
+describe("the helper that a node would install", () => {
+  it("is a whole number, and an earlier node says nothing of it", () => {
+    expect("helperWanted" in nodeInfoIn(nodes[0]).orThrow()).toBe(false)
+    expect(nodeInfoIn({ ...nodes[0]!, helperWanted: 2 }).orThrow().helperWanted).toBe(2)
+    for (const helperWanted of [null, -1, 1.5, "1", undefined])
+      expect(why(nodeInfoIn({ ...nodes[0]!, helperWanted }))).toBe("helperWanted must be a whole number, 0 or more")
+  })
+})
+
+describe("a history", () => {
+  it("is of version 1, and else only that is told", () => {
+    expect(why(historyRequestIn({ ...HISTORY, historyVersion: 2, epoch: 1 }))).toBe("historyVersion is not 1")
+    expect(why(historyAnswerIn({ historyVersion: 2 }))).toBe("historyVersion is not 1")
+  })
+  it("brings at most 500 samples, and a bad one doesn't spoil the others", () => {
+    const samples = Array(MOST_SAMPLES).fill("bad")
+    expect(why(historyRequestIn({ ...HISTORY, samples }))).toBeNull()
+    expect(why(historyRequestIn({ ...HISTORY, samples: [...samples, SAMPLE] }))).toBe(
+      "samples must be a list of at most 500 samples",
+    )
+    expect(why(historyRequestIn({ ...HISTORY, inventory: "bad", heal: 1 }))).toBeNull()
+  })
+  it("fits in one body when it is as long as it can be", () => {
+    const [most, name] = [Number.MAX_SAFE_INTEGER, "a".repeat(63)]
+    const shares = { cpu: 99.9, ram: 99.9, disk: 99.9, gpu: 99.9, vram: 99.9 }
+    const longest = {
+      ...{ ...HISTORY, samples: Array(MOST_SAMPLES).fill({ seq: most, at: most, ...shares }) },
+      inventory: {
+        ...{ at: most, osRelease: '"'.repeat(64) },
+        tools: Array(MOST_TOOLS).fill({ name, version: "1".repeat(32) }),
+      },
+      heal: Array(MOST_RULES).fill({ name, state: "gave-up", failures: most, ranToday: most, lastRanAt: most }),
+    }
+    expect(longest.samples.every((s) => sampleIn(s).isRight())).toBe(true)
+    expect([why(inventoryIn(longest.inventory)), why(healIn(longest.heal))]).toEqual([null, null])
+    expect(Buffer.byteLength(JSON.stringify(longest))).toBeLessThan(MOST_BODY_BYTES)
+  })
+  it("answers with a whole number, and 0 for nothing", () => {
+    const fault = (upTo: unknown) => why(historyAnswerIn({ historyVersion: 1, epoch: ID, upTo }))
+    expect(fault(0)).toBeNull()
+    for (const upTo of [-1, 1.5, "1", null]) expect(fault(upTo)).toBe("upTo must be a whole number, 0 or more")
+  })
+})
+
+describe("a sample", () => {
+  it("has a number from 1 on, since 0 in an answer is nothing", () => {
+    for (const seq of [0, -1, 1.5, "1", null, 2 ** 53])
+      expect(why(sampleIn({ ...SAMPLE, seq }))).toBe("seq must be a whole number, 1 or more")
+  })
+  it.each(["cpu", "ram", "disk", "gpu", "vram"])("has %s as a percent with one decimal, or null", (key) => {
+    for (const good of [0, 0.1, 33.3, 98.7, 99.9, 100, null])
+      expect(why(sampleIn({ ...SAMPLE, [key]: good }))).toBeNull()
+    for (const bad of [-0.1, 100.1, 12.34, Number.NaN, Number.POSITIVE_INFINITY, "12", [1]])
+      expect(why(sampleIn({ ...SAMPLE, [key]: bad }))).toBe(
+        `${key} must be a percent from 0 to 100 with at most one decimal`,
+      )
+  })
+})
+
+describe("what a machine has", () => {
+  const fault = (more: object) => why(inventoryIn({ ...INVENTORY, ...more }))
+  it("names at most 64 tools, or none when that is turned off", () => {
+    expect([fault({ tools: null }), fault({ tools: [] }), fault({ tools: Array(MOST_TOOLS).fill(TOOL) })]).toEqual([
+      ...[null, null, null],
+    ])
+    expect(fault({ tools: Array(MOST_TOOLS + 1).fill(TOOL) })).toBe("tools must be a list of at most 64 tools")
+  })
+  it("takes a name and a version of a tool, and no path, no sentence and no markup", () => {
+    for (const version of ["24.15.0", "3.13.5+dfsg-2", "v1", "1".repeat(32), null])
+      expect(fault({ tools: [{ name: "a-tool", version }] })).toBeNull()
+    for (const version of ["", "1".repeat(33), "git version 2", "/usr/bin", "<b>", "1\n2", "~1", "é", 1])
+      expect(fault({ tools: [TOOL, { name: "a-tool", version }] })).toBe(
+        "tools[1].version must be 1 to 32 letters, digits, dots, pluses and dashes",
+      )
+    for (const name of ["", "Node", "/bin/node", "a b", "-a", "a".repeat(64), null])
+      expect(fault({ tools: [{ name, version: null }] })).toBe(
+        "tools[0].name must be a name in small letters, digits and dashes",
+      )
+    for (const tool of [null, "node", []]) expect(fault({ tools: [tool] })).toBe("tools[0] must be an object")
+    expect(fault({ tools: [{ name: "node" }] })).toBe("tools[0].version is not there")
+  })
+  it("takes a release of 64 plain characters at most, or none", () => {
+    for (const osRelease of [null, "macOS 26.1", "x".repeat(64), "<b>"]) expect(fault({ osRelease })).toBeNull()
+    for (const osRelease of ["", " ", "x".repeat(65), "a\nb", "é", "a\u202eb", 13])
+      expect(fault({ osRelease })).toBe("osRelease must be one line of 1 to 64 plain characters")
+  })
+  it("has no key that isn't known by the time it is kept, also in a tool", () => {
+    const more = { ...INVENTORY, path: "/x", tools: [{ ...TOOL, path: "/x" }] }
+    expect(inventoryIn(more).orThrow()).toEqual(INVENTORY)
+  })
+})
+
+describe("the rules by which a machine mends itself", () => {
+  it("are at most 8, and may be none", () => {
+    expect([healIn([]).orThrow(), healIn(Array(MOST_RULES).fill(RULE)).orThrow().length]).toEqual([[], 8])
+    for (const v of [Array(MOST_RULES + 1).fill(RULE), null, {}, "x"])
+      expect(why(healIn(v))).toBe("heal must be a list of at most 8 rules")
+  })
+  it("come with a state that is known, and numbers", () => {
+    for (const state of ["ok", "failing", "gave-up", "off"]) expect(why(healIn([{ ...RULE, state }]))).toBeNull()
+    expect(why(healIn([{ ...RULE, lastRanAt: null }]))).toBeNull()
+    for (const [key, bad] of [
+      ...[
+        ["state", "fine"],
+        ["state", null],
+        ["name", "Web"],
+        ["failures", -1],
+        ["ranToday", null],
+      ],
+      ...[["lastRanAt", "x"]],
+    ] as const) {
+      const said = why(healIn([RULE, { ...RULE, [key]: bad }]))
+      expect(said).toMatch(new RegExp(`^heal\\[1\\]\\.${key} must be `))
+    }
+    for (const key of Object.keys(RULE)) expect(why(healIn([without(RULE, key)]))).toBe(`heal[0].${key} is not there`)
+  })
+  it("never say what they run, by the time they are kept", () => {
+    expect(healIn([{ ...RULE, fix: "restart-web", command: ["/bin/x"] }]).orThrow()).toEqual([RULE])
+  })
+  it("never throw, and never repeat what was sent", () => {
+    fc.assert(
+      fc.property(fc.anything(), (v) => void [healIn(v), healIn([v]), inventoryIn({ ...INVENTORY, tools: [v] })]),
+    )
+    const mark = "SECRET-WORDS"
+    for (const v of [mark, [mark], [{ ...RULE, state: mark, [mark]: mark }]])
+      expect(String(why(healIn(v)))).not.toContain(mark)
+    expect(String(why(inventoryIn({ ...INVENTORY, tools: [{ name: mark, version: mark }] })))).not.toContain(mark)
   })
 })

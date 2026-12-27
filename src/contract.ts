@@ -3,11 +3,11 @@
  * Pure.
  *
  * - A message is taken whole or refused whole. A refusal never repeats what is in it.
- * - `SyncRequest` and `SyncAnswer` are envelopes. What they carry is `unknown` until it is checked by itself, so that one bad
- *   reading, result or order can't hold up the others.
+ * - `SyncRequest`, `SyncAnswer` and `HistoryRequest` are envelopes. What they carry is `unknown` until it is checked by itself, so
+ *   that one bad reading, result, order or sample can't hold up the others.
  * - Whether an order is for this machine, still in time and allowed is for the node to say, not for this file.
- * - A sync and a result may have keys that this version doesn't know. They are left out, so that a newer side can say more. An
- *   order, a batch and a join may not: what a person approved, or what lets a machine in, must be known whole.
+ * - A sync, a result and a history may have keys that this version doesn't know. They are left out, so that a newer side can say
+ *   more. An order, a batch and a join may not: what a person approved, or what lets a machine in, must be known whole.
  * - Five actions can change a machine for good. An order for one of them is only good with the mark of a person's approval, which
  *   the hub adds once a passkey has signed the batch that the order is in.
  */
@@ -20,6 +20,7 @@ import { type Either, Left, List, Map, None, Option, Right, Set, type Wire } fro
 export const ACTION_VERSION = 1
 export const SYNC_VERSION = 1
 export const JOIN_VERSION = 1
+export const HISTORY_VERSION = 1
 /** 2 since what is signed names the args of every action. */
 export const BATCH_VERSION = 2
 /** Of all that a node and a hub say to each other. A hub works with a node that is one behind it or one ahead. */
@@ -37,6 +38,11 @@ export const MOST_BATCH = 64
 export const BATCH_LIFE_MS = 10 * 60_000
 export const OS_UPDATE_MOST_MS = 60 * 60_000
 export const RUN_COMMAND_MOST_MS = 10 * 60_000
+/** The most samples that one request for the history brings. */
+export const MOST_SAMPLES = 500
+export const MOST_TOOLS = 64
+export const MOST_RULES = 8
+const MOST_OS_RELEASE = 64
 const MOST_REASON = 200
 const MOST_READING_ANSWER = 500
 const MOST_CAPABILITIES = 32
@@ -130,6 +136,8 @@ export type NodeInfo = Wire<{
   readonly helperVersion: number | null
   /** Null when the launcher did not start it. */
   readonly launcherVersion: number | null
+  /** The helper that this program would install. An earlier node doesn't send it. */
+  readonly helperWanted?: number
   /** The actions that this program can do, whatever its policy says. A newer one may name some that the hub doesn't know. */
   readonly capabilities: ReadonlyArray<string>
   /** A version that waits for the switch, or that has yet to prove itself. */
@@ -148,6 +156,56 @@ export type SyncAnswer = {
   readonly reading: "kept" | "none" | `refused: ${string}`
   /** For `orderIn`, each by itself. */
   readonly orders: ReadonlyArray<unknown>
+}
+/**
+ * How busy the machine was in one minute. Each share is a percent from 0 to 100 with at most one decimal, or null when it was not
+ * read. `gpu` and `vram` are the highest among the cards.
+ */
+export type Sample = Wire<{
+  /** 1 or more, and higher for each later one of the same epoch. */
+  readonly seq: number
+  readonly at: number
+  readonly cpu: number | null
+  readonly ram: number | null
+  readonly disk: number | null
+  readonly gpu: number | null
+  readonly vram: number | null
+}>
+/** What the machine has. Names and versions only: no path, no host's name, and nothing that a tool printed. */
+export type Inventory = Wire<{
+  readonly at: number
+  readonly osRelease: string | null
+  /** Null when the machine's owner turned it off. A version is null when the tool is there and gave none. */
+  readonly tools: ReadonlyArray<{ readonly name: string; readonly version: string | null }> | null
+}>
+/** How one rule by which the machine mends itself is doing. It never says what the rule runs. */
+export type HealState = Wire<{
+  readonly name: string
+  readonly state: "ok" | "failing" | "gave-up" | "off"
+  /** Checks that failed in a row. */
+  readonly failures: number
+  /** Fixes in the last 24 hours. */
+  readonly ranToday: number
+  readonly lastRanAt: number | null
+}>
+/** The body of `POST v1/history`. With no samples it only asks how far the hub is. */
+export type HistoryRequest = {
+  readonly historyVersion: typeof HISTORY_VERSION
+  /** Made with the node's database. With another one, `seq` begins again. */
+  readonly epoch: string
+  /** For `sampleIn`, each by itself, in the order of their `seq`. */
+  readonly samples: ReadonlyArray<unknown>
+  /** For `inventoryIn`. Null when there is nothing new to say. */
+  readonly inventory: unknown
+  /** For `healIn`. Null when there is nothing new to say. */
+  readonly heal: unknown
+}
+export type HistoryAnswer = {
+  readonly historyVersion: typeof HISTORY_VERSION
+  /** The one that was asked with. */
+  readonly epoch: string
+  /** The highest `seq` of that epoch that the hub has kept, or 0. */
+  readonly upTo: number
 }
 export type JoinRequest = {
   readonly joinVersion: typeof JOIN_VERSION
@@ -176,6 +234,13 @@ const orNull =
 const anything: Check = () => []
 const upTo = (most: number, what: string): Check =>
   checkIf((v) => Array.isArray(v) && v.length <= most, `a list of at most ${most} ${what}`)
+/** Each thing in it is checked as well. */
+const listOf =
+  (most: number, what: string, check: Check): Check =>
+  (v, at) => {
+    const faults = upTo(most, what)(v, at)
+    return faults.length > 0 ? faults : (v as ReadonlyArray<unknown>).flatMap((x, i) => check(x, `${at}[${i}]`))
+  }
 type Keys = Readonly<Record<string, Check>>
 /** Every key must be there. What becomes of one that isn't known is for `others` to say. */
 const objectWith =
@@ -291,6 +356,12 @@ const nodeKeys: Keys = {
     `a list of at most ${MOST_CAPABILITIES} names of actions`,
   ),
 }
+/** Those that an earlier node doesn't send. */
+const laterNodeKeys: Keys = { helperWanted: whole }
+const nodeShape: Check = (v, at) => [
+  ...open(nodeKeys)(v, at),
+  ...Object.entries(laterNodeKeys).flatMap(([k, check]) => (isObject(v) && Object.hasOwn(v, k) ? check(v[k], k) : [])),
+]
 const syncAnswerKeys: Keys = {
   reading: checkIf(
     (v) => v === "kept" || v === "none" || (isLine(v, MOST_READING_ANSWER) && /^refused: ./.test(v)),
@@ -298,6 +369,43 @@ const syncAnswerKeys: Keys = {
   ),
   orders: upTo(MOST_AT_ONCE, "orders"),
 }
+const share = checkIf(
+  (v) => typeof v === "number" && v >= 0 && v <= 100 && Math.round(v * 10) / 10 === v,
+  "a percent from 0 to 100 with at most one decimal",
+)
+const plainName = matches(JOB, "a name in small letters, digits and dashes")
+const sampleKeys: Keys = {
+  ...{ seq: checkIf((v) => Number.isSafeInteger(v) && (v as number) >= 1, "a whole number, 1 or more"), at: whole },
+  ...{ cpu: orNull(share), ram: orNull(share), disk: orNull(share), gpu: orNull(share), vram: orNull(share) },
+}
+const toolKeys: Keys = {
+  name: plainName,
+  version: orNull(matches(/^[A-Za-z0-9.+-]{1,32}$/, "1 to 32 letters, digits, dots, pluses and dashes")),
+}
+const inventoryKeys: Keys = {
+  at: whole,
+  osRelease: orNull(
+    checkIf(
+      (v) => isLine(v, MOST_OS_RELEASE) && /^[ -~]+$/.test(v),
+      `one line of 1 to ${MOST_OS_RELEASE} plain characters`,
+    ),
+  ),
+  tools: orNull(listOf(MOST_TOOLS, "tools", open(toolKeys))),
+}
+const healKeys: Keys = {
+  name: plainName,
+  state: checkIf(
+    (v) => v === "ok" || v === "failing" || v === "gave-up" || v === "off",
+    '"ok", "failing", "gave-up" or "off"',
+  ),
+  ...{ failures: whole, ranToday: whole, lastRanAt: orNull(whole) },
+}
+const healShape: Check = (v) => listOf(MOST_RULES, "rules", open(healKeys))(v, "heal")
+const historyRequestKeys: Keys = {
+  ...{ historyVersion: version(HISTORY_VERSION), epoch: id, samples: upTo(MOST_SAMPLES, "samples") },
+  ...{ inventory: anything, heal: anything },
+}
+const historyAnswerKeys: Keys = { historyVersion: version(HISTORY_VERSION), epoch: id, upTo: whole }
 const joinRequestShape = object({ joinVersion: version(JOIN_VERSION), token: secret, host })
 const joinAnswerShape = object({ credential: secret })
 
@@ -368,8 +476,8 @@ export const syncRequestIn = (v: unknown): Either<Error, SyncRequest> =>
     known({ ...syncRequestKeys, node: anything }),
   )
 export const nodeInfoIn = (v: unknown): Either<Error, NodeInfo> =>
-  checked<NodeInfo>(open(nodeKeys))(v)
-    .map(known(nodeKeys))
+  checked<NodeInfo>(nodeShape)(v)
+    .map(known({ ...nodeKeys, ...laterNodeKeys }))
     .map((n) => ({
       ...{ ...n, runtime: known<NodeInfo["runtime"]>(runtimeKeys)(n.runtime) },
       update: n.update === null ? null : known<NonNullable<NodeInfo["update"]>>(updateKeys)(n.update),
@@ -379,6 +487,23 @@ export const isNear = (contract: number): boolean => Math.abs(contract - CONTRAC
 /** Only the envelope. Each order still has to be checked. */
 export const syncAnswerIn = (v: unknown): Either<Error, SyncAnswer> =>
   checked<SyncAnswer>(open(syncAnswerKeys))(v).map(known(syncAnswerKeys))
+/** Only the envelope. Each sample, the inventory and the rules still have to be checked. */
+export const historyRequestIn = (v: unknown): Either<Error, HistoryRequest> =>
+  checked<HistoryRequest>(open(historyRequestKeys), undefined, ["historyVersion", HISTORY_VERSION])(v).map(
+    known(historyRequestKeys),
+  )
+export const historyAnswerIn = (v: unknown): Either<Error, HistoryAnswer> =>
+  checked<HistoryAnswer>(open(historyAnswerKeys), undefined, ["historyVersion", HISTORY_VERSION])(v).map(
+    known(historyAnswerKeys),
+  )
+export const sampleIn = (v: unknown): Either<Error, Sample> =>
+  checked<Sample>(open(sampleKeys))(v).map(known(sampleKeys))
+export const inventoryIn = (v: unknown): Either<Error, Inventory> =>
+  checked<Inventory>(open(inventoryKeys))(v)
+    .map(known(inventoryKeys))
+    .map((i) => ({ ...i, tools: i.tools === null ? null : i.tools.map(known(toolKeys)) }))
+export const healIn = (v: unknown): Either<Error, ReadonlyArray<HealState>> =>
+  checked<ReadonlyArray<HealState>>(healShape)(v).map((rules) => rules.map(known(healKeys)))
 export const joinRequestIn = checked<JoinRequest>(joinRequestShape, undefined, ["joinVersion", JOIN_VERSION])
 export const joinAnswerIn = checked<JoinAnswer>(joinAnswerShape)
 /** The id of what may be a bad order or result, so that it can still be answered or told of. None when that is bad too. */

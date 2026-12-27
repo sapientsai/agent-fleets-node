@@ -41,6 +41,7 @@ describe("a sync", () => {
       runtime: { node: process.versions.node, platform: process.platform, arch: process.arch },
       helperVersion: 7,
       launcherVersion: null,
+      helperWanted: HELPER_VERSION,
       capabilities: ["refresh-reading", "run-job", "os-update", "reboot", "run-command", "run-command-root"],
       update: null,
     })

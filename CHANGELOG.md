@@ -5,6 +5,8 @@
 - Changed: the folder of a version that was given up is taken away. Before, it stayed until a later update worked.
 - Changed: how an update ended is also looked at after each good sync, so the hub hears of it when the launcher's word was lost. Before, it heard at the next start.
 - Changed: a job of another node that ends just as it is looked at is no longer told of as failed.
+- Each sync tells which helper this version would install.
+- `fleet-node/contract` and `fleet-node/fixtures` have the messages of a history, for `POST v1/history`. No version sends them yet.
 - The reading comes from `fleet-collector` 0.2.0.
 
 ## 0.1.0, 2026-12-27
