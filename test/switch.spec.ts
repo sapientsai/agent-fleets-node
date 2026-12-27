@@ -8,20 +8,21 @@ import { join } from "node:path"
 
 import { beforeAll, describe, expect, it, vi } from "vitest"
 
+import { PROGRAM_VERSION } from "../src/about"
 import { readAudit } from "../src/audit"
 import type { OrderResult } from "../src/contract"
 import { type Places, placesIn } from "../src/files"
 import { pointerPath } from "../src/pointer"
 import { approveAll, command, fakeHub, HANGS, high, joined, put, spawnGroup, tempHome, textOf } from "./fixture"
-import { packageOf, type Packed, registry, versionOf } from "./registry"
+import { laterThan, packageOf, type Packed, registry, versionOf } from "./registry"
 
-const [OLD, NEXT] = ["0.1.0", "0.2.0"]
+const [OLD, NEXT] = [PROGRAM_VERSION, laterThan(PROGRAM_VERSION)]
 const PLAIN = { updateVersion: 1, current: OLD, previous: null, pending: null, trial: null, last: null }
 /** The program as it is published, by version. Only the number in it is another. */
 const real = (version: string): string => {
-  const parts = built.split(/(?<==)`0\.1\.0`/)
+  const parts = built.split(`=\`${OLD}\``)
   expect(parts).toHaveLength(2)
-  return parts.join(`\`${version}\``)
+  return parts.join(`=\`${version}\``)
 }
 let built = ""
 beforeAll(() => {
@@ -34,7 +35,7 @@ beforeAll(() => {
   built = readFileSync(join(dist, "cli.js"), "utf8")
 }, 120_000)
 
-/** A machine that runs 0.1.0 under its launcher, and can get these versions. `after` is this test's own, since they run side by side. */
+/** A machine that runs this version under its launcher, and can get these versions. `after` is this test's own, since they run side by side. */
 const world = async (after: (f: () => void) => void, packed: Readonly<Record<string, Packed>>) => {
   const [hub, npm, home] = [await fakeHub(), await registry(packed), tempHome()]
   const p: Places = joined(placesIn(home), hub.url)
