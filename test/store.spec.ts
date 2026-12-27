@@ -65,6 +65,23 @@ describe("the store", () => {
     again.close()
     expect(rows(p)).toEqual([1, 2].map((n) => ({ seq: n, sample: JSON.stringify(sample(n)) })))
   })
+  it("gives the oldest after a number, and no more than asked for", () => {
+    const p = places()
+    const s = store(p)
+    s.add([1, 2, 3, 4, 5].map(sample)).orThrow()
+    expect(s.after(1, 3).orThrow()).toEqual([2, 3, 4].map((n) => ({ seq: n, ...sample(n) })))
+    expect([s.after(4, 500).orThrow().length, s.after(5, 500).orThrow()]).toEqual([1, []])
+    s.close()
+    expect(s.after(0, 1).isLeft()).toBe(true)
+  })
+  it("gives one that is no good as an empty one from long ago, so that it holds nothing up and nothing leaves by it", () => {
+    const { p } = changed(`INSERT INTO sample (sample) VALUES ('{"at":2,"cpu":"secret"}'), ('{'), ('null')`)
+    const none = { at: 0, cpu: null, ram: null, disk: null, gpu: null, vram: null }
+    expect(store(p).after(0, 9).orThrow()).toEqual([
+      { seq: 1, ...sample(1) },
+      ...[2, 3, 4].map((seq) => ({ seq, ...none })),
+    ])
+  })
   it("gives each database an epoch of its own", () => {
     expect(store(places()).epoch).not.toBe(store(places()).epoch)
   })

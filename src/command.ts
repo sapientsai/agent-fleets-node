@@ -144,7 +144,11 @@ const statusIn = (v: unknown): Either<Error, NodeStatus> =>
 const secondsAgo = (at: number): string => `${Math.max(0, Math.round((Date.now() - at) / 1000))} s ago`
 const historyLine = ({ history }: NodeStatus): string => {
   if (history === undefined) return "none yet"
-  return history.off === null ? `samples kept on this machine: ${history.kept}` : `off: ${history.off}`
+  const kept = history.off === null ? `samples kept on this machine: ${history.kept}` : `off: ${history.off}`
+  return Option(history.notTold).fold(
+    () => kept,
+    (why) => `${kept}. Not told to the hub: ${why}`,
+  )
 }
 const status = (places: Places, out: Out): number => {
   const fault = folderFault(places)

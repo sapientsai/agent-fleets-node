@@ -25,18 +25,28 @@ const whyNothing = (e: unknown): Error => {
 }
 export type Asked = {
   readonly hub: string
-  readonly path: "v1/join" | "v1/sync"
+  readonly path: "v1/join" | "v1/sync" | "v1/history"
   /** Already JSON. */
   readonly body: string
   readonly credential: Option<string>
   readonly stop?: AbortSignal
   readonly limitMs?: number
 }
+/** What the hub answered with in place of a 200. */
+class Refusal extends Error {
+  readonly status: number
+  constructor(status: number) {
+    super(status === 401 ? "the hub refused this node (401)" : `the hub answered ${status}`)
+    this.status = status
+  }
+}
+/** None when no answer came, or one that was a 200. */
+export const statusOf = (e: Error): Option<number> => Option(e instanceof Refusal ? e.status : undefined)
 const answerOf = async (request: Request): Promise<Either<Error, unknown>> => {
   const { status, body } = await fetch(request)
   if (status !== 200) {
     await body?.cancel()
-    return Left(new Error(status === 401 ? "the hub refused this node (401)" : `the hub answered ${status}`))
+    return Left(new Refusal(status))
   }
   const text = body === null ? Right<Error, string>("") : await restOf(body.getReader(), Buffer.alloc(0))
   return text.flatMap((t) => jsonIn(t).mapLeft(() => new Error("the hub's answer is not JSON")))

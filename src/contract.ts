@@ -188,7 +188,7 @@ export type HealState = Wire<{
   readonly ranToday: number
   readonly lastRanAt: number | null
 }>
-/** The body of `POST v1/history`. With no samples it only asks how far the hub is. */
+/** The body of `POST v1/history`. With no samples it asks how far the hub is. */
 export type HistoryRequest = {
   readonly historyVersion: typeof HISTORY_VERSION
   /** Made with the node's database. With another one, `seq` begins again. */
@@ -204,7 +204,10 @@ export type HistoryAnswer = {
   readonly historyVersion: typeof HISTORY_VERSION
   /** The one that was asked with. */
   readonly epoch: string
-  /** The highest `seq` of that epoch that the hub has kept, or 0. */
+  /**
+   * The highest `seq` of that epoch that the hub has looked at, kept or passed over, or 0. The node goes on after it, also when it
+   * is lower than before: a hub that crashed can be behind what it said.
+   */
   readonly upTo: number
 }
 export type JoinRequest = {

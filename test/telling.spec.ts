@@ -1,0 +1,165 @@
+/** What the node tells of its history, to a made-up hub that keeps as much of it as the real one would. */
+import { afterEach, describe, expect, it, vi } from "vitest"
+
+import type { HistoryRequest, Inventory, Sample } from "../src/contract"
+import type { History } from "../src/history"
+import { openTelling, TELLING_LIMITS, type TellingLimits } from "../src/telling"
+import { CREDENTIAL, fakeHub, HOST_NAME } from "./fixture"
+
+const EPOCH = "7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27"
+const sample = (seq: number): Sample => ({ seq, at: seq, cpu: 1, ram: null, disk: null, gpu: null, vram: null })
+const seqs = (r: HistoryRequest | undefined) => r?.samples.map((s) => (s as Sample).seq)
+const TOOLS: Inventory = { at: 1, osRelease: "6.1", tools: [{ name: "git", version: "2.43.0" }] }
+
+const world = async (count: number, limits: Partial<TellingLimits> = {}) => {
+  const hub = await fakeHub()
+  const all = { samples: Array.from({ length: count }, (_, i) => sample(i + 1)) }
+  const history: History = {
+    ...{
+      epoch: EPOCH,
+      take: () => undefined,
+      state: () => ({ kept: 0, off: undefined as never }),
+      close: () => undefined,
+    },
+    after: (seq, most) => all.samples.filter((s) => s.seq > seq).slice(0, most),
+  }
+  const warn = vi.fn<(text: string) => void>()
+  const t = openTelling({ ...TELLING_LIMITS, ...limits }, warn)
+  opened.push(t)
+  const config = { hub: hub.url, host: HOST_NAME, credential: CREDENTIAL }
+  const clock = { now: 1_000_000 }
+  vi.spyOn(performance, "now").mockImplementation(() => clock.now)
+  /** One go, and all the requests that come of it. */
+  const go = async (laterMs = 0, to = config) => {
+    clock.now += laterMs
+    const before = hub.histories.length
+    t.go(to, history)
+    await t.settled()
+    return hub.histories.slice(before)
+  }
+  return { hub, all, t, warn, go, config, history }
+}
+const opened: Array<{ readonly close: () => Promise<void> }> = []
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await Promise.all(opened.splice(0).map((t) => t.close()))
+})
+const MINUTE = 60_000
+
+describe("telling the hub the history", () => {
+  it("first asks how far the hub is, and then sends 500 at a time until it has all", async () => {
+    const w = await world(1100)
+    const said = await w.go()
+    expect(said.map((r) => r.samples.length)).toEqual([0, 500, 500, 100])
+    expect(said[0]).toEqual({ historyVersion: 1, epoch: EPOCH, samples: [], inventory: null, heal: null })
+    expect([seqs(said[1])?.[0], seqs(said[2])?.[0], seqs(said[3])?.at(-1)]).toEqual([1, 501, 1100])
+    expect(w.hub.histories.every((r) => r.epoch === EPOCH)).toBe(true)
+    expect([w.hub.keptUpTo.get(EPOCH), w.t.fault().isNone()]).toEqual([1100, true])
+  })
+  it("asks once a minute from then on, and not at all when there is nothing new", async () => {
+    const w = await world(1)
+    await w.go()
+    w.all.samples.push(sample(2))
+    expect(await w.go(MINUTE - 1)).toEqual([])
+    expect((await w.go(1)).map(seqs)).toEqual([[2]])
+    expect(await w.go(MINUTE)).toEqual([])
+  })
+  it("sends only what the hub lacks after a restart", async () => {
+    const w = await world(10)
+    w.hub.keptUpTo.set(EPOCH, 7)
+    expect((await w.go()).map(seqs)).toEqual([[], [8, 9, 10]])
+  })
+  it("goes back to where the hub is, also when that is before what it said, and sends nothing twice after that", async () => {
+    const w = await world(10)
+    w.t.has(TOOLS)
+    await w.go()
+    // It crashed before it wrote the last ones down, and says so once.
+    w.hub.keptUpTo.set(EPOCH, 4)
+    w.all.samples.push(sample(11))
+    w.hub.onHistory = () => ({ historyVersion: 1, epoch: EPOCH, upTo: 4 })
+    expect((await w.go(MINUTE)).map(seqs)).toEqual([[11]])
+    w.hub.onHistory = null
+    const [again, ...more] = await w.go(MINUTE)
+    expect([seqs(again), more, again?.inventory]).toEqual([[5, 6, 7, 8, 9, 10, 11], [], TOOLS])
+    expect(await w.go(MINUTE)).toEqual([])
+  })
+  it("takes what the hub passed over as done", async () => {
+    const w = await world(10)
+    w.hub.onHistory = (r) => ({ historyVersion: 1, epoch: EPOCH, upTo: r.samples.length === 0 ? 0 : 10 })
+    await w.go()
+    expect(await w.go(MINUTE)).toEqual([])
+  })
+  it("waits a minute when the hub doesn't go on, and doesn't ask in a circle", async () => {
+    const w = await world(10)
+    w.hub.onHistory = () => ({ historyVersion: 1, epoch: EPOCH, upTo: 3 })
+    expect((await w.go()).map(seqs)).toEqual([[], [4, 5, 6, 7, 8, 9, 10]])
+    expect(await w.go(MINUTE - 1)).toEqual([])
+    expect(await w.go(1)).toHaveLength(1)
+  })
+  it.each([404, 405])(
+    "asks a hub that doesn't know the address (%i) again in an hour, and says so once",
+    async (status) => {
+      const w = await world(1)
+      w.hub.onHistory = () => status
+      expect(await w.go()).toHaveLength(1)
+      expect(await w.go(60 * MINUTE - 1)).toEqual([])
+      expect(await w.go(1)).toHaveLength(1)
+      expect(w.warn.mock.calls).toEqual([["the history was not told: the hub takes no history"]])
+      expect(w.t.fault().orNull()).toBe("the hub takes no history")
+    },
+  )
+  it.each([
+    ["an error", 500, "the hub answered 500"],
+    ["an answer that is no good", { historyVersion: 1, epoch: EPOCH, upTo: -1 }, "the hub's answer is no good: "],
+    ["an epoch that is no id", { historyVersion: 1, epoch: CREDENTIAL.slice(0, 8), upTo: 5 }, "epoch"],
+    [
+      "the epoch of another",
+      { historyVersion: 1, epoch: EPOCH.replace("7c", "8c"), upTo: 5 },
+      "the hub's answer is about another history",
+    ],
+  ])("waits a minute after %s, says so once, and then goes on", async (_, answer, why) => {
+    const w = await world(1)
+    w.hub.onHistory = () => answer
+    await w.go()
+    expect(await w.go(MINUTE - 1)).toEqual([])
+    await w.go(1)
+    expect(w.warn).toHaveBeenCalledTimes(1)
+    expect(w.t.fault().getOrElse(() => "")).toContain(why)
+    w.hub.onHistory = null
+    expect((await w.go(MINUTE)).map(seqs)).toEqual([[], [1]])
+    expect(w.t.fault().isNone()).toBe(true)
+  })
+  it("tells what the machine has once, and again when it changed", async () => {
+    const w = await world(0)
+    w.t.has(TOOLS)
+    expect((await w.go()).map((r) => r.inventory)).toEqual([TOOLS])
+    w.t.has({ ...TOOLS, at: 2 })
+    expect(await w.go(MINUTE)).toEqual([])
+    const other = { ...TOOLS, at: 3, osRelease: "6.2" }
+    w.t.has(other)
+    w.hub.onHistory = () => 500
+    await w.go(MINUTE)
+    w.hub.onHistory = null
+    expect((await w.go(MINUTE)).map((r) => r.inventory)).toEqual([other])
+    expect(await w.go(MINUTE)).toEqual([])
+  })
+  it("starts again with another hub or another credential", async () => {
+    const w = await world(3)
+    await w.go()
+    const said = await w.go(1, { ...w.config, credential: "d5".repeat(32) })
+    expect(said.map(seqs)).toEqual([[]])
+  })
+  it("has one request at a time, and a stop ends it without a word", async () => {
+    const w = await world(3)
+    w.hub.onHistory = () => null
+    w.t.go(w.config, w.history)
+    await vi.waitFor(() => expect(w.hub.histories).toHaveLength(1))
+    vi.mocked(performance.now).mockReturnValue(1e12)
+    w.t.go(w.config, w.history)
+    await w.t.close()
+    w.t.go(w.config, w.history)
+    await w.t.settled()
+    expect(w.hub.histories).toHaveLength(1)
+    expect([w.warn.mock.calls.length, w.t.fault().isNone()]).toEqual([0, true])
+  })
+})
