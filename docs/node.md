@@ -126,10 +126,42 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 - **`tools`** is on too when it is left out. After the first good request and every 6 hours, the node asks each tool of a fixed list for its version: `node`, `npm`, `pnpm`, `bun`, `deno`, `git`, `gh`, `docker`, `podman`, `ollama`, `claude`, `codex`, `python3`, `uv`, `rustc` and `tailscale`. It runs `<tool> --version` in `/`, with the node's own `PATH`, one at a time and never while a job or a command runs. Only the name and the version number leave the machine.
 - **A tool counts only when that ends with exit code 0.** So one that isn't on the `PATH` of the service is not told, and a folder that pins another version may use another than the one that is told.
 - **The hub is told the release of the system as well,** also with `"tools": false`.
-- **`heal`** may be there too, for a later version. This one only checks that it is a list.
+- **`heal`** is the list of rules by which the machine mends itself. See below.
 - **A key that isn't known is passed over,** and `fleet-node status` names it. A file that isn't right turns all of this off, and `status` says why.
 - **No fault in it stops a sync, an order or an update.** A hub that doesn't know the history is asked again in an hour, and after any other fault the node waits a minute. A `history.db` that is broken is thrown away and made again. When it can't be used, no history is kept until the node starts again, and `status` says why.
 - **A version of `fleet-node` that is still on trial keeps no history.** It starts once the version has proven itself.
+
+### Rules by which it mends itself
+
+A rule runs a check every so often. When the check has failed so many times in a row, the rule runs a fix.
+
+```json
+{
+  "localVersion": 1,
+  "heal": [
+    {
+      "name": "web",
+      "check": "web-up",
+      "fix": "web-restart",
+      "everyMinutes": 5,
+      "failures": 3,
+      "cooldownMinutes": 30,
+      "mostPerDay": 3
+    }
+  ]
+}
+```
+
+- **`check` and `fix` are names of `jobs` in `policy.json`,** and run as those do, as the node's own user. The words under `actions` don't matter here: they are about what a hub may ask. A hub can't make, change or start a rule, and it never sees what one runs.
+- **A check passes when it ends with exit code 0.** Its `timeoutSec` may be at most 60, because an order waits while it runs.
+- **`everyMinutes`** is 1 to 1440, and **`failures`** 1 to 10. After a fix the failures are counted from 0 again. The first check comes a minute after the node starts, or later when something else runs.
+- **`cooldownMinutes`** is 5 to 10080, and is the least time from one fix to the next. **`mostPerDay`** is 1 to 10, and counts the last 24 hours. After that many the rule gives up until one of them is a day old. Its checks go on.
+- **Both limits are counted from the audit log,** so starting the node again or throwing `history.db` away gives a rule no more fixes.
+- **A fix is written in the audit log before it runs,** and what came of it after. The first failed check of a streak and a rule that gives up are written too. With no audit line, no fix runs.
+- **One thing runs at a time.** No check starts while an order runs, and an order that comes during a check or a fix waits.
+- **It goes on without the hub.** The hub is told the name of each rule, how it is doing, and how many fixes ran and when.
+- **There can be 8 rules.** When one isn't right, or two have one name, none of them counts. A rule whose job is missing is off until the job is there. `fleet-node status` says why, in both cases.
+- **The file is read when the node starts,** so start it again after a change to a rule. `policy.json` is read for each check.
 
 ## The five actions that a person approves
 
@@ -252,7 +284,7 @@ It needs the launcher, so first [keep it running](#keep-it-running). What a pers
 | `~/.config/fleet-node/policy.json`         | What a hub may ask                                                                                    |
 | `~/.config/fleet-node/local.json`          | What this machine does of its own accord                                                              |
 | `~/.local/share/fleet-node/history.db`     | How busy this machine was. SQLite puts two more files beside it. Stop the node before you delete them |
-| `~/.local/state/fleet-node/audit.jsonl`    | Each order that was taken or refused, and what came of it                                             |
+| `~/.local/state/fleet-node/audit.jsonl`    | Each order that was taken or refused, each fix of a rule, and what came of it                         |
 | `~/.local/state/fleet-node/claims/`        | One small file for each order of the last 48 hours, so only one node runs it                          |
 | `~/.local/state/fleet-node/outbox.json`    | Results that the hub does not have yet                                                                |
 | `~/.local/state/fleet-node/status.json`    | How the last request went                                                                             |

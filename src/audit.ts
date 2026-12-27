@@ -30,6 +30,18 @@ type Event = Wire<
   | { readonly event: "result"; readonly id: string; readonly result: OrderResult }
   /** One that can't be answered, because it has no good id. */
   | { readonly event: "bad-order"; readonly why: string }
+  /** A rule's check failed, after one that passed or after the start. */
+  | { readonly event: "heal-failing"; readonly rule: string }
+  /** The node is about to run a rule's fix. How many may run goes by these lines. */
+  | { readonly event: "heal-fix"; readonly rule: string; readonly job: string }
+  | {
+      readonly event: "heal-fixed"
+      readonly rule: string
+      readonly exitCode: number | null
+      readonly why: string | null
+    }
+  /** As many fixes as may run in a day have run, and the check still fails. */
+  | { readonly event: "heal-gave-up"; readonly rule: string }
 >
 export type AuditLine = Wire<Event & { readonly at: number }>
 
@@ -59,18 +71,28 @@ export const append = (places: Places, line: AuditLine): Either<Error, void> =>
 export const auditBytes = (places: Places): number => Try(() => statSync(auditPath(places)).size).getOrElse(() => 0)
 
 type Whole = { readonly event: string }
-const KNOWN: ReadonlyArray<string> = ["started", "torn", "bad-order", "taken", "result"] satisfies ReadonlyArray<
-  AuditLine["event"]
->
+const KNOWN: ReadonlyArray<string> = [
+  "started",
+  "torn",
+  "bad-order",
+  "taken",
+  "result",
+  "heal-failing",
+  "heal-fix",
+  "heal-fixed",
+  "heal-gave-up",
+] satisfies ReadonlyArray<AuditLine["event"]>
 const isKnown = (l: Whole): l is AuditLine => KNOWN.includes(l.event)
 /** A line of an event that isn't known is whole too: a newer version wrote it, and was then rolled back. */
 const lineIn = (text: string): Option<Whole> =>
   jsonIn(text)
     .toOption()
     .filter((v) => {
-      const { event, result } = (v ?? {}) as { readonly event?: unknown; readonly result?: unknown }
+      const { event, result, rule, at } = (v ?? {}) as Readonly<Record<string, unknown>>
       if (event === "taken") return idIn(v).isSome()
       if (event === "result") return idIn(v).isSome() && resultIn(result).isRight()
+      // One without a time could not be counted, and would buy its rule another fix.
+      if (event === "heal-fix") return typeof rule === "string" && Number.isSafeInteger(at)
       return typeof event === "string"
     })
     .map((v) => v as Whole)

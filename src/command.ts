@@ -150,6 +150,16 @@ const historyLine = ({ history }: NodeStatus): string => {
     (why) => `${kept}. Not told to the hub: ${why}`,
   )
 }
+const healLines = ({ heal }: NodeStatus): ReadonlyArray<string> => {
+  if (heal === undefined) return ["none yet"]
+  if (heal.off !== null) return [`off: ${heal.off}`]
+  if (heal.rules.length === 0) return ["no rules"]
+  return heal.rules.map(({ name, state, failures, ranToday, why, checkedAt }) => {
+    if (why !== null) return `${name}: off, ${why}`
+    if (checkedAt === null) return `${name}: not checked yet`
+    return `${name}: ${state === "gave-up" ? "gave up" : state}, failed checks in a row: ${failures}, fixes in the last 24 hours: ${ranToday}`
+  })
+}
 const status = (places: Places, out: Out): number => {
   const fault = folderFault(places)
   if (fault.isSome()) {
@@ -193,6 +203,7 @@ const status = (places: Places, out: Out): number => {
         out(`last sync ${secondsAgo(s.at)}, ${s.why ?? `the hub answered, reading ${s.reading ?? "none"}`}`)
         out(`orders    ${s.ordersOff === null ? "taken" : `not taken: ${s.ordersOff}`}`)
         out(`history   ${historyLine(s)}`)
+        healLines(s).forEach((line) => out(`heal      ${line}`))
       },
     )
   loadOutbox(places, Date.now()).fold(
