@@ -15,10 +15,11 @@ import { loadPointer, pointerPath } from "../src/pointer"
 import { REGISTRY_ENV, stage } from "../src/stage"
 import { compareVersions, isNodeFor } from "../src/version"
 import { approveAll, command, fakeHub, high, joined, places, put, reading, refresh } from "./fixture"
-import { integrityOf, pack, type Packed, packageOf, registry, type Registry, versionOf } from "./registry"
+import { integrityOf, laterThan, pack, type Packed, packageOf, registry, type Registry, versionOf } from "./registry"
 
 const PLAIN = { updateVersion: 1, current: PROGRAM_VERSION, previous: null, pending: null, trial: null, last: null }
-const NEXT = "0.2.0"
+const NEXT = laterThan(PROGRAM_VERSION)
+const LATER = laterThan(PROGRAM_VERSION, 2)
 const GOOD = versionOf(NEXT, "made up")
 const point = (p: Places, more: object = {}): void => {
   mkdirSync(p.state, { recursive: true, mode: 0o700 })
@@ -170,13 +171,13 @@ describe("an order to update", () => {
     ["no launcher", NEXT, { launcher: None() }, "no launcher started this program, so nothing could make the switch"],
     [
       ...(["an update that waits", NEXT] as const),
-      { pointer: { pending: { version: "0.3.0", id: randomUUID() } } },
-      "an update to 0.3.0 is under way",
+      { pointer: { pending: { version: LATER, id: randomUUID() } } },
+      `an update to ${LATER} is under way`,
     ],
     [
       ...(["one on trial", NEXT] as const),
-      { pointer: { trial: { version: "0.3.0", id: randomUUID(), startedAt: 1, crashes: 0 } } },
-      "an update to 0.3.0 is under way",
+      { pointer: { trial: { version: LATER, id: randomUUID(), startedAt: 1, crashes: 0 } } },
+      `an update to ${LATER} is under way`,
     ],
     [
       "an update.json that is no good",
@@ -206,7 +207,7 @@ describe("an order to update", () => {
   })
   it.each<readonly [string, Packed, string]>([
     ["another name", pack(file(NEXT, { name: "other" })), `the file is not fleet-node ${NEXT}`],
-    ["another version", pack(file("0.3.0")), `the file is not fleet-node ${NEXT}`],
+    ["another version", pack(file(LATER)), `the file is not fleet-node ${NEXT}`],
     [
       "a newer Node",
       pack(file(NEXT, { engines: { node: ">=99.0.0" } })),
@@ -396,16 +397,16 @@ describe("after the switch", () => {
     expect([results(w.p).length, versionsOf(w.p)]).toEqual([1, [NEXT]])
   })
   it.each([
-    ["that waits", { pending: { version: "0.3.0", id: randomUUID() } }],
-    ["on trial", { trial: { version: "0.3.0", id: randomUUID(), startedAt: 1, crashes: 0 } }],
+    ["that waits", { pending: { version: LATER, id: randomUUID() } }],
+    ["on trial", { trial: { version: LATER, id: randomUUID(), startedAt: 1, crashes: 0 } }],
   ])("keeps the version %s when an update before it is told as done, and no other", async (_, now) => {
     const last = { version: PROGRAM_VERSION, id: ID, outcome: "done", why: null, at: 9 }
     const w = await world({ pointer: { previous: "0.0.9", last, ...now } })
     taken(w.p)
-    for (const v of ["0.0.8", "0.0.9", PROGRAM_VERSION, "0.3.0"])
+    for (const v of ["0.0.8", "0.0.9", PROGRAM_VERSION, LATER])
       mkdirSync(join(w.p.code, "versions", v), { recursive: true })
     w.open()
-    expect([results(w.p).length, versionsOf(w.p)]).toEqual([1, ["0.0.9", PROGRAM_VERSION, "0.3.0"]])
+    expect([results(w.p).length, versionsOf(w.p)]).toEqual([1, ["0.0.9", PROGRAM_VERSION, LATER]])
   })
   it("tells of it after a good sync when the launcher's word was lost, and before it takes another order", async () => {
     const w = await world({ pointer: { current: "0.0.9", trial: { ...COMING, startedAt: 1, crashes: 0 } } })

@@ -1,17 +1,19 @@
 # Changelog
 
-## Not released yet
+## 0.2.0, 2026-12-27
 
+**After the update the node does three things by itself that 0.1.0 did not.** It keeps a history of how busy the machine is, tells the hub that history, and tells the hub the release of the system and which tools are there. `docs/node.md` in the repository says how to turn the history and the tools off. There is no switch for the release of the system.
+
+- Added: one sample a minute of how busy the machine was, for 14 days, in `~/.local/share/fleet-node/history.db`. The hub is told of them with `POST v1/history`, beside the syncs. `"history": false` in the new `local.json` turns it off.
+- Added: the hub is told the release of the system, and which of 16 tools are there with their versions. `"tools": false` in `local.json` turns the tools off.
+- Added: the machine can mend itself. With `heal` in `local.json`, a job of `policy.json` is run as a check, and another as its fix when the check keeps failing. Without such a rule nothing is run.
+- Added: `fleet-node status` tells of the history, of `local.json` and of the rules in it.
+- Added: each sync tells which helper this version would install.
+- Added: `fleet-node/contract` and `fleet-node/fixtures` have the messages of that history.
 - Changed: the folder of a version that was given up is taken away. Before, it stayed until a later update worked.
 - Changed: how an update ended is also looked at after each good sync, so the hub hears of it when the launcher's word was lost. Before, it heard at the next start.
 - Changed: a job of another node that ends just as it is looked at is no longer told of as failed.
-- The node keeps one sample a minute of how busy the machine was, for 14 days, in `~/.local/share/fleet-node/history.db`. It tells the hub of them with `POST v1/history`, beside the syncs. `"history": false` in the new `local.json` turns it off.
-- The node tells the hub the release of the system, and which of 16 tools are there with their versions. `"tools": false` in `local.json` turns the tools off.
-- The machine can mend itself: with `heal` in `local.json`, a job of `policy.json` is run as a check, and another as its fix when the check keeps failing. Without such a rule nothing is run.
-- `fleet-node status` tells of the history, of `local.json` and of the rules in it.
-- Each sync tells which helper this version would install.
-- `fleet-node/contract` and `fleet-node/fixtures` have the messages of that history.
-- The reading comes from `fleet-collector` 0.2.0.
+- Changed: the reading comes from `fleet-collector` 0.2.0.
 
 ## 0.1.0, 2026-12-27
 

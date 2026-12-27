@@ -29,6 +29,11 @@ export const pack = (files: Readonly<Record<string, string>>, link?: string): Pa
   const bytes = readFileSync(join(dir, "p.tgz"))
   return { bytes, integrity: integrityOf(bytes) }
 }
+/** A version that comes after this one, by so many minor versions. So a release of this package changes no test. */
+export const laterThan = (version: string, by = 1): string => {
+  const [major, minor] = version.split(".")
+  return `${major}.${Number(minor) + by}.0`
+}
 /** A version whose program is this text. */
 export const versionOf = (version: string, cli: string, more: object = {}): Packed =>
   pack({ "package.json": JSON.stringify(packageOf(version, more)), LICENSE: "made up", "dist/cli.js": cli })
