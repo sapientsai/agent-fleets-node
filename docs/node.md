@@ -117,13 +117,20 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 
 `~/.config/fleet-node/local.json` is for what this machine does without being asked. It is not needed. You write it, and the node never does. It is read when the node starts, and again for `fleet-node status`.
 
-```json
-{ "localVersion": 1, "history": true }
-```
+**Without this file, 0.2.0 does three things by itself that 0.1.0 did not.** It keeps a history of how busy this machine is, on this machine. It tells the hub that history. And it tells the hub the release of the system, and which of 16 tools are here with their versions. It mends nothing until you write a rule.
+
+| To turn off                                 | Write                                                     |
+| ------------------------------------------- | --------------------------------------------------------- |
+| The history, both keeping it and telling it | `{ "localVersion": 1, "history": false }`                 |
+| Asking for the tools, and telling them      | `{ "localVersion": 1, "tools": false }`                   |
+| Both                                        | `{ "localVersion": 1, "history": false, "tools": false }` |
+
+Then start the node again. The release of the system is still told, because there is no switch for it. The load that the hub was told before stays there, and `history.db` stays on this machine until you delete it.
 
 - **`history`** is on when it is left out, or when there is no file. The node then keeps one sample a minute of how busy the machine was: the processor, the memory, the disk and the graphics card, each as a share from 0 to 100. The hub is told them once a minute, when there are new ones.
 - **It is written every 5 minutes** and when the node stops, so that a flash card lasts. A crash loses at most those 5 minutes. The newest 14 days are kept.
 - **`tools`** is on too when it is left out. After the first good request and every 6 hours, the node asks each tool of a fixed list for its version: `node`, `npm`, `pnpm`, `bun`, `deno`, `git`, `gh`, `docker`, `podman`, `ollama`, `claude`, `codex`, `python3`, `uv`, `rustc` and `tailscale`. It runs `<tool> --version` in `/`, with the node's own `PATH`, one at a time and never while a job or a command runs. Only the name and the version number leave the machine.
+- **Asking a tool for its version can make that tool write in the home of the node's user.** `rustc` under rustup does, for one. `"tools": false` turns the asking off.
 - **A tool counts only when that ends with exit code 0.** So one that isn't on the `PATH` of the service is not told, and a folder that pins another version may use another than the one that is told.
 - **The hub is told the release of the system as well,** also with `"tools": false`.
 - **`heal`** is the list of rules by which the machine mends itself. See below.
