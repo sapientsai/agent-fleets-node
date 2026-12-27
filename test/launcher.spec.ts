@@ -1,5 +1,5 @@
 /** The launcher: by itself with a made-up clock, and then as a real program that starts made-up ones. */
-import { type ChildProcess, spawn } from "node:child_process"
+import type { ChildProcess } from "node:child_process"
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import {
@@ -36,7 +36,7 @@ import {
   writeIn,
 } from "../src/launcher"
 import { pointerPath } from "../src/pointer"
-import { NODE, put, tempHome, textOf } from "./fixture"
+import { HANGS, put, spawnGroup, tempHome, textOf } from "./fixture"
 
 const POINTER = { updateVersion: 1, current: "0.1.0", previous: null, pending: null, trial: null, last: null }
 const point = (p: Places, v: unknown = POINTER): void => {
@@ -474,20 +474,19 @@ describe("the launcher as a program", () => {
     put(join(p.code, "versions", "0.1.0", "package.json"), '{"type":"module"}')
     const say = `import { appendFileSync } from "node:fs"; const say = (t) => appendFileSync(${JSON.stringify(log)}, t + "\\n");`
     put(cli, `${say}\n${code}`)
-    const child = spawn(NODE, ["--import", "tsx", "src/launch.ts"], {
+    const { child, endAll } = spawnGroup(["--import", "tsx", "src/launch.ts"], {
       ...{ env: { PATH: process.env.PATH, HOME: home }, stdio: "ignore" },
     })
     // Also when the test fails, or the launcher would go on by itself.
-    onTestFinished(() => void child.kill("SIGKILL"))
+    onTestFinished(endAll)
     const over = new Promise((done) => child.once("exit", (exit, signal) => done(exit ?? signal)))
     const lines = () => textOf(log).trim().split("\n")
     const until = (line: string) => vi.waitFor(() => expect(lines()).toContain(line), 10_000)
     return { child, over, lines, until }
   }
-  const STAY = "setInterval(() => {}, 1000);"
   it("starts the program with `run`, its own number and a channel, and passes SIGTERM on", async () => {
     const w = running(`say([...process.argv.slice(2), process.env.FLEET_NODE_LAUNCHER, process.connected].join(" "));
-      process.on("SIGTERM", () => setTimeout(() => { say("ended by itself"); process.exit(3) }, 700)); say("up"); ${STAY}`)
+      process.on("SIGTERM", () => setTimeout(() => { say("ended by itself"); process.exit(3) }, 700)); say("up"); ${HANGS}`)
     await w.until("up")
     w.child.kill("SIGTERM")
     // The same signal again must not end the launcher before its program.
@@ -497,13 +496,13 @@ describe("the launcher as a program", () => {
     expect(w.lines()).toEqual(["run 1 true", "up", "ended by itself"])
   }, 20_000)
   it("starts it again when it ends", async () => {
-    const w = running(`say("up"); if (process.uptime() < 0) ${STAY}`)
+    const w = running(`say("up"); if (process.uptime() < 0) ${HANGS}`)
     await vi.waitFor(() => expect(w.lines()).toEqual(["up", "up"]), 10_000)
     w.child.kill("SIGINT")
     expect(await w.over).toBe(0)
   }, 20_000)
   it("leaves its program a channel that closes when it is killed", async () => {
-    const w = running(`process.on("disconnect", () => { say("alone"); process.exit(0) }); say("up"); ${STAY}`)
+    const w = running(`process.on("disconnect", () => { say("alone"); process.exit(0) }); say("up"); ${HANGS}`)
     await w.until("up")
     w.child.kill("SIGKILL")
     await w.until("alone")
@@ -511,8 +510,8 @@ describe("the launcher as a program", () => {
   }, 20_000)
   it("ends with 1 and writes nothing when there is no update.json", async () => {
     const home = tempHome()
-    const child = spawn(NODE, ["--import", "tsx", "src/launch.ts"], { env: { HOME: home }, stdio: "ignore" })
-    onTestFinished(() => void child.kill("SIGKILL"))
+    const { child, endAll } = spawnGroup(["--import", "tsx", "src/launch.ts"], { env: { HOME: home }, stdio: "ignore" })
+    onTestFinished(endAll)
     expect(await new Promise((done) => child.once("exit", done))).toBe(1)
     expect(existsSync(placesIn(home).state)).toBe(false)
   }, 20_000)

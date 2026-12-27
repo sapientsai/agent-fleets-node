@@ -366,7 +366,7 @@ describe("after the switch", () => {
     const last = { version: NEXT, id: ID, outcome: "rolled back", why: "no good sync came within 5 minutes", at: 9 }
     const w = await world({ pointer: { last } })
     taken(w.p)
-    mkdirSync(join(w.p.code, "versions", NEXT), { recursive: true })
+    for (const v of ["0.0.9", PROGRAM_VERSION, NEXT]) mkdirSync(join(w.p.code, "versions", v), { recursive: true })
     const node = w.open()
     await node.sync()
     w.open()
@@ -374,12 +374,56 @@ describe("after the switch", () => {
     expect(w.hub.results).toMatchObject([
       { id: ID, state: "failed", why: "rolled back: no good sync came within 5 minutes", startedAt: null },
     ])
-    // Nothing is taken away before a version has proven itself.
-    expect(versionsOf(w.p)).toEqual([NEXT])
+    // The one that was given up is taken away, and no other: nothing else has proven itself.
+    expect(versionsOf(w.p)).toEqual(["0.0.9", PROGRAM_VERSION])
     // The hub sends it again until it has the result, and it still isn't done again.
     w.hub.orders.push(updateTo(NEXT, GOOD, { id: ID }))
     await node.sync()
     expect(npm.asked).toEqual([])
+  })
+  it.each([
+    ["the one that runs", { current: NEXT }],
+    ["the one before", { previous: NEXT }],
+    ["the one that waits", { pending: { version: NEXT, id: randomUUID() } }],
+    ["the one on trial", { trial: { version: NEXT, id: randomUUID(), startedAt: 1, crashes: 0 } }],
+  ])("doesn't take away a version that was given up when it is now %s", async (_, now) => {
+    const w = await world({
+      pointer: { last: { version: NEXT, id: ID, outcome: "rolled back", why: null, at: 9 }, ...now },
+    })
+    taken(w.p)
+    mkdirSync(join(w.p.code, "versions", NEXT), { recursive: true })
+    w.open()
+    expect([results(w.p).length, versionsOf(w.p)]).toEqual([1, [NEXT]])
+  })
+  it("tells of it after a good sync when the launcher's word was lost, and before it takes another order", async () => {
+    const w = await world({ pointer: { current: "0.0.9", trial: { ...COMING, startedAt: 1, crashes: 0 } } })
+    taken(w.p)
+    const node = w.open()
+    point(w.p, { previous: "0.0.9", last: { ...COMING, outcome: "done", why: null, at: 9 } })
+    w.hub.answer = (_, res) => res.writeHead(500).end()
+    await node.sync()
+    expect(results(w.p)).toEqual([])
+    w.hub.answer = null
+    const next = refresh()
+    w.hub.orders.push(next)
+    await node.sync()
+    expect(results(w.p).map((r) => r.id)).toEqual([ID, next.id])
+    await node.sync()
+    await node.sync()
+    expect(w.hub.results.map((r) => [r.id, r.state])).toEqual([
+      [ID, "done"],
+      [next.id, "done"],
+    ])
+  })
+  it("tells of it once in a run, also when that can't be written down", async () => {
+    const w = await world({ pointer: { last: { ...COMING, outcome: "done", why: null, at: 9 } } })
+    const node = w.open()
+    await node.sync()
+    // As if the line had been lost.
+    put(auditPath(w.p), "")
+    await node.sync()
+    await node.sync()
+    expect([w.hub.results.length, results(w.p)]).toEqual([1, []])
   })
   it.each(["pending", "trial"])("says nothing of an order that is still %s", async (key) => {
     const w = await world({ pointer: { [key]: { version: "9.0.0", id: ID, startedAt: 1, crashes: 0 } } })
