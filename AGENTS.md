@@ -42,7 +42,7 @@ It must pass on Node 24 and 26, on Linux and macOS. `.github/workflows/node.js.y
 - **What a hub sends is not trusted.** A message is checked with `src/contract.ts` and is taken whole or refused whole. A refusal never repeats what is in it.
 - **The machine decides.** An order is run only when `policy.json` allows it, and no order can change that file.
 - **No line in the audit log, no work.** The line is on the disk before anything starts. An order never runs twice.
-- **What the machine does of its own accord never stops a sync, an order or an update.** It turns itself off, and says so once. None of it starts while the version is on trial. Its settings are in `local.json`, and never in `policy.json`: 0.1.0 refuses that whole file for a key that it doesn't know.
+- **What the machine does of its own accord never stops a sync, an order or an update.** It turns itself off, and says so once. None of it starts while the version is on trial. Its settings are in `local.json`, and never in `policy.json`: 0.1.0 refuses that whole file for a key that it doesn't know. A rule of `heal` runs only jobs of `policy.json`, and its limits are counted from the audit log.
 - **A token or a credential is never printed or logged.**
 - **It never runs as root.** Only the helper does, with one of its fixed words, and an administrator installs it by hand.
 

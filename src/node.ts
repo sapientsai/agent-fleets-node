@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 
 import type { HostReading } from "fleet-collector"
-import { type Either, List, Map, None, Option, Ref, Set, Try, type Wire } from "functype"
+import { type Either, Left, List, Map, None, Option, Ref, Set, Try, type Wire } from "functype"
 
 import { aboutNode, PROGRAM_VERSION } from "./about"
 import { append, type Approved, type AuditLine, claim, claims, dropOldClaims, isHeld, readAudit } from "./audit"
@@ -30,6 +30,7 @@ import {
   syncAnswerIn,
 } from "./contract"
 import { because, type Places, replaceOwn } from "./files"
+import { type Healing, type HealStatus, openHealing, rulesIn } from "./heal"
 import type { Verb } from "./helper"
 import { type History, noHistory, openHistory, WRITE_EVERY_MS } from "./history"
 import { ask, LIMIT_MS } from "./hub"
@@ -73,6 +74,8 @@ const LIMITS: Limits = {
   ...TELLING_LIMITS,
 }
 
+/** Why no rule counts, or how each is doing. */
+type HealNow = Wire<{ readonly off: string | null; readonly rules: ReadonlyArray<HealStatus> }>
 export type NodeStatus = Wire<{
   readonly statusVersion: 1
   /** When the node last tried. */
@@ -84,6 +87,7 @@ export type NodeStatus = Wire<{
   /** Why the node takes no orders, or null when it does. */
   readonly ordersOff: string | null
   /** The samples that are kept, why none are added, and why the hub hasn't got them. Not there on trial, or from 0.1.0. */
+  readonly heal?: HealNow
   readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
 }>
 export const statusPath = (places: Places): string => join(places.state, "status.json")
@@ -113,6 +117,8 @@ export type FleetNode = {
   readonly isHealthy: () => boolean
   /** Tells the hub how the last update of this program ended, once. For when the launcher says that it has. */
   readonly settleUpdate: () => void
+  /** Once nothing runs beside the syncs, nor anything that comes of it. */
+  readonly idle: () => Promise<void>
   /** Ends a job that runs, and writes down what came of it. What belongs to root goes on. */
   readonly close: () => Promise<void>
 }
@@ -212,6 +218,56 @@ export const openNode = ({
   const noMoreTools = new AbortController()
   const lookingAtTools = Ref(None<Promise<void>>())
   const nextTools = Ref(0)
+  /** The rules, or why there are none that count. */
+  const healing = Ref(None<Either<Error, Healing>>())
+  /** Runs one of a rule's jobs as the one thing that runs, so that an order that comes meanwhile waits its turn. */
+  const runForRule = (job: Job, then: (ended: Ended) => void): void => {
+    const { ended, stop: end } = runJob(job, now)
+    const over = ended.then((how) => {
+      running.set(None())
+      withHealing(() => then(how))
+    })
+    running.set(Option({ stop: () => end("the node was stopped, and ended it"), settled: over }))
+  }
+  const startHealing = (): Either<Error, Healing> =>
+    local
+      .get()
+      .toEither(new Error("local.json is no good"))
+      .flatMap(({ heal }) => rulesIn(heal))
+      .map((rules) =>
+        openHealing({
+          ...{ rules, now, clock: () => performance.now(), write, run: runForRule },
+          audit: () => readAudit(places),
+          policy: policyNow,
+          mayStart: () => mayLook() && ordersOff.get().isNone(),
+        }),
+      )
+      .tapLeft((e) => {
+        if (local.get().isSome()) log.warn(`no rule of local.json counts: ${e.message}`)
+      })
+  /** Caught here, as with the history. */
+  const withHealing = (use: (h: Healing) => void): void =>
+    healing.get().forEach((made) =>
+      made.forEach((h) =>
+        Try(() => use(h)).fold(
+          (e) => {
+            const why = `they broke (${because(e).message})`
+            healing.set(Option(Left(new Error(why))))
+            log.warn(`no rule of local.json counts until the next start: ${why}`)
+          },
+          () => undefined,
+        ),
+      ),
+    )
+  const healNow = (): Option<HealNow> =>
+    healing.get().flatMap((made) =>
+      made
+        .flatMap((h) => Try(() => h.states()).toEither((e) => new Error(`they broke (${because(e).message})`)))
+        .fold<Option<HealNow>>(
+          (e) => Option({ off: e.message, rules: [] }),
+          (rules) => Option({ off: null, rules }),
+        ),
+    )
   const mayLook = (): boolean => !isBusy() && !isStopping.get() && !isLeaving.get()
   /** Beside the syncs, and never while something runs. What is cut short is done again after the next sync. */
   const lookAtTools = (): void => {
@@ -246,6 +302,14 @@ export const openNode = ({
     withHistory((h) => {
       if (isStopping.get() || isLeaving.get()) return
       lookAtTools()
+      // One that was not checked yet is not told, because nobody knows yet how it is doing.
+      healNow().forEach(({ rules }) =>
+        telling.heals(
+          rules
+            .filter((r) => r.checkedAt !== null || r.state === "off")
+            .map(({ name, state, failures, ranToday, lastRanAt }) => ({ name, state, failures, ranToday, lastRanAt })),
+        ),
+      )
       telling.go(config, h)
     })
   /** With no launcher there is nothing to be taken back to. With one, an `update.json` that can't be read says nothing. */
@@ -271,6 +335,14 @@ export const openNode = ({
   const goFurther = (): void => {
     if (history.get().isSome() || isOnTrial()) return
     Try(() => history.set(Option(startHistory()))).fold(broke, () => undefined)
+    healing.set(
+      Option(
+        Try(startHealing).fold<Either<Error, Healing>>(
+          () => Left(new Error("they could not be started")),
+          (made) => made,
+        ),
+      ),
+    )
   }
   /** The last update that this run knows to be told, so that the log is not read through after every sync. */
   const lastSettled = Ref(None<string>())
@@ -627,6 +699,10 @@ export const openNode = ({
           () => ({}),
           ({ kept, off }) => ({ history: { kept, off: off.orNull(), notTold: telling.fault().orNull() } }),
         ),
+      ...healNow().fold(
+        () => ({}),
+        (heal) => ({ heal }),
+      ),
     }
     void replaceOwn(statusPath(places), status, false).tapLeft((e) =>
       log.warn(`status.json can't be written: ${e.message}`),
@@ -661,7 +737,12 @@ export const openNode = ({
     tellMore({ hub, host, credential })
     if (asked.isDue && !isStopping.get()) await exchange({ hub, host, credential }, asked.reading)
   }
+  /** With or without a hub, and after the orders that the hub sent. */
   const sync = async (): Promise<void> => {
+    await syncOnce()
+    withHealing((h) => h.next())
+  }
+  const syncOnce = async (): Promise<void> => {
     if (othersHold.get()) settleLeft()
     goFurther()
     await lookAfterUpdate()
@@ -672,6 +753,14 @@ export const openNode = ({
     await exchange(value, await readingOf(value.host))
     if (isHealthy() && pointerNow().exists((p) => p.trial.exists((t) => t.version === PROGRAM_VERSION))) confirm()
   }
+  const idle = (): Promise<void> =>
+    running.get().foldAsync(
+      () => Promise.resolve(),
+      async ({ settled: over }) => {
+        await over
+        return idle()
+      },
+    )
   const close = async (): Promise<void> => {
     isStopping.set(true)
     noMoreTools.abort()
@@ -690,7 +779,7 @@ export const openNode = ({
   start()
   void policyNow()
   stop?.addEventListener("abort", () => isStopping.set(true), { once: true })
-  return { sync, isHealthy, settleUpdate, close }
+  return { sync, isHealthy, settleUpdate, idle, close }
 }
 
 async function* turns(everyMs: number, stop: AbortSignal): AsyncGenerator<void, void, void> {

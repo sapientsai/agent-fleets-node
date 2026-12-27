@@ -5,7 +5,14 @@
 import { None, Option, Ref } from "functype"
 
 import type { NodeConfig } from "./config"
-import { HISTORY_VERSION, type HistoryAnswer, historyAnswerIn, type Inventory, MOST_SAMPLES } from "./contract"
+import {
+  type HealState,
+  HISTORY_VERSION,
+  type HistoryAnswer,
+  historyAnswerIn,
+  type Inventory,
+  MOST_SAMPLES,
+} from "./contract"
 import { because } from "./files"
 import type { History } from "./history"
 import { ask, statusOf } from "./hub"
@@ -24,13 +31,19 @@ export type Telling = {
   readonly go: (config: NodeConfig, history: History) => void
   /** What the machine has, to be told when it is not what the hub was last told. */
   readonly has: (inventory: Inventory) => void
+  /** How the rules are doing, told in the same way. */
+  readonly heals: (rules: ReadonlyArray<HealState>) => void
   /** Why the hub has not got all, when that is so. */
   readonly fault: () => Option<string>
   /** Once no request is under way. */
   readonly settled: () => Promise<void>
   readonly close: () => Promise<void>
 }
+/** What goes along with the samples when the hub was not told it yet. */
+type News = { readonly inventory: Option<Inventory>; readonly heal: Option<ReadonlyArray<HealState>> }
+const NO_NEWS: News = { inventory: None(), heal: None() }
 const sameAs = ({ osRelease, tools }: Inventory): string => JSON.stringify([osRelease, tools])
+const textOf = (heal: ReadonlyArray<HealState>): string => JSON.stringify(heal)
 
 export const openTelling = (limits: TellingLimits, warn: (text: string) => void): Telling => {
   const stop = new AbortController()
@@ -40,8 +53,8 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
   /** Where the hub said it is, and None until it has said so. Of this hub and this credential only. */
   const upTo = Ref(None<number>())
   const talksTo = Ref("")
-  const inventory = Ref(None<Inventory>())
-  const told = Ref(None<string>())
+  const is = Ref(NO_NEWS)
+  const told = Ref(NO_NEWS)
   const fault = Ref(None<string>())
 
   const settled = (): Promise<void> => now.get().getOrElse(() => Promise.resolve())
@@ -54,14 +67,19 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
     return false
   }
   /** True when the hub went on, so that there may be more for it at once. */
-  const heard = (from: Option<number>, { upTo: is }: HistoryAnswer, sent: Option<Inventory>): boolean => {
+  const heard = (from: Option<number>, { upTo: at }: HistoryAnswer, sent: News): boolean => {
     fault.set(None())
     // One that has gone back may have lost the rest too.
-    told.set(from.exists((f) => is < f) ? None() : sent.map(sameAs).orElse(() => told.get()))
-    upTo.set(Option(is))
+    const { inventory, heal } = told.get()
+    told.set(
+      from.exists((f) => at < f)
+        ? NO_NEWS
+        : { inventory: sent.inventory.orElse(() => inventory), heal: sent.heal.orElse(() => heal) },
+    )
+    upTo.set(Option(at))
     return from.fold(
       () => true,
-      (f) => is > f,
+      (f) => at > f,
     )
   }
   const talk = async (config: NodeConfig, history: History): Promise<void> => {
@@ -71,13 +89,19 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
       () => [],
       (f) => history.after(f, MOST_SAMPLES),
     )
-    const news = inventory.get().filter((i) => !told.get().contains(sameAs(i)))
+    const news: News = {
+      inventory: is.get().inventory.filter((i) => !told.get().inventory.map(sameAs).contains(sameAs(i))),
+      heal: is.get().heal.filter((h) => !told.get().heal.map(textOf).contains(textOf(h))),
+    }
     notBefore.set(performance.now() + limits.tellMs)
-    if (from.isSome() && samples.length === 0 && news.isNone()) return
+    if (from.isSome() && samples.length === 0 && news.inventory.isNone() && news.heal.isNone()) return
     const { epoch } = history
     const said = await ask({
       ...{ hub: config.hub, path: "v1/history", credential: Option(config.credential) },
-      body: JSON.stringify({ historyVersion: HISTORY_VERSION, epoch, samples, inventory: news.orNull(), heal: null }),
+      body: JSON.stringify({
+        ...{ historyVersion: HISTORY_VERSION, epoch, samples },
+        ...{ inventory: news.inventory.orNull(), heal: news.heal.orNull() },
+      }),
       ...{ stop: stop.signal, limitMs: LIMIT_MS },
     })
     const goesOn = said
@@ -95,7 +119,7 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
       if (now.get().isSome()) return
       if (talksTo.getAndSet(who) !== who) {
         upTo.set(None())
-        told.set(None())
+        told.set(NO_NEWS)
         notBefore.set(0)
       }
       if (performance.now() < notBefore.get()) return
@@ -107,7 +131,8 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
         ),
       )
     },
-    has: (i) => inventory.set(Option(i)),
+    has: (i) => is.set({ ...is.get(), inventory: Option(i) }),
+    heals: (h) => is.set({ ...is.get(), heal: Option(h) }),
     fault: () => fault.get(),
     settled,
     close: () => {

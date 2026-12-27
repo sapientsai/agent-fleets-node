@@ -9,7 +9,7 @@ import { Option } from "functype"
 import { describe, expect, it } from "vitest"
 
 import { PROGRAM_VERSION } from "../src/about"
-import { append, auditPath, claim } from "../src/audit"
+import { append, auditPath, claim, readAudit } from "../src/audit"
 import { configPath, saveConfig } from "../src/config"
 import type { OrderResult } from "../src/contract"
 import { openNode, statusPath } from "../src/node"
@@ -77,6 +77,11 @@ describe.each([
     await node.sync()
     append(p, { event: "taken", id: ID, action: "run-job", job: "tests", at: 1 }).orThrow()
     append(p, { event: "result", id: ID, result: RESULT, at: 2 }).orThrow()
+    append(p, { event: "heal-failing", rule: "web", at: 3 }).orThrow()
+    append(p, { event: "heal-fix", rule: "web", job: "restart", at: 4 }).orThrow()
+    append(p, { event: "heal-fixed", rule: "web", exitCode: 0, why: null, at: 5 }).orThrow()
+    append(p, { event: "heal-gave-up", rule: "web", at: 6 }).orThrow()
+    expect(readAudit(p).orThrow()).toHaveLength(9)
     const lines = readFileSync(auditPath(p), "utf8").trim().split("\n")
     const kinds = lines.map((l) => {
       const line = JSON.parse(l) as { readonly event: string; readonly result?: object }
@@ -95,6 +100,10 @@ describe.each([
       ["result", "at,event,id,result", result],
       ["taken", "action,at,event,id,job", ""],
       ["result", "at,event,id,result", result],
+      ["heal-failing", "at,event,rule", ""],
+      ["heal-fix", "at,event,job,rule", ""],
+      ["heal-fixed", "at,event,exitCode,rule,why", ""],
+      ["heal-gave-up", "at,event,rule", ""],
     ])
   })
   it("outbox.json, a claim, os-update.json and status.json", async () => {
@@ -111,7 +120,7 @@ describe.each([
     expect(json(statusPath(q))).toEqual({
       ...{ statusVersion: 1, at: expect.any(Number), why: null, reading: "kept", ordersOff: null },
       // 0.1.0 leaves out what it doesn't know in this file.
-      ...(trial === null ? { history: { kept: 0, off: null, notTold: null } } : {}),
+      ...(trial === null ? { history: { kept: 0, off: null, notTold: null }, heal: { off: null, rules: [] } } : {}),
     })
     // Nor does it make anything that 0.1.0 doesn't.
     expect(existsSync(q.data)).toBe(trial === null)
