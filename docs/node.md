@@ -113,6 +113,21 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 - **`cwd`** is a full path, and **`timeoutSec`** is 1 to 3600.
 - **No other user may own or change the file,** or everything is denied. `chmod 600` puts that right.
 
+## What it does of its own accord: `local.json`
+
+`~/.config/fleet-node/local.json` is for what this machine does without being asked. It is not needed. You write it, and the node never does. It is read when the node starts, and again for `fleet-node status`.
+
+```json
+{ "localVersion": 1, "history": true }
+```
+
+- **`history`** is on when it is left out, or when there is no file. The node then keeps one sample a minute of how busy the machine was: the processor, the memory, the disk and the graphics card, each as a share from 0 to 100. The samples stay on this machine.
+- **It is written every 5 minutes** and when the node stops, so that a flash card lasts. A crash loses at most those 5 minutes. The newest 14 days are kept.
+- **`tools` and `heal`** may be there too, for a later version. This one only checks that they are `true` or `false`, and a list.
+- **A key that isn't known is passed over,** and `fleet-node status` names it. A file that isn't right turns all of this off, and `status` says why.
+- **No fault in it stops a sync, an order or an update.** A `history.db` that is broken is thrown away and made again. When it can't be used, no history is kept until the node starts again, and `status` says why.
+- **A version of `fleet-node` that is still on trial keeps no history.** It starts once the version has proven itself.
+
 ## The five actions that a person approves
 
 An order for one of these is good only with the mark of an approval, which the hub adds after a passkey was tapped for it. In
@@ -228,25 +243,28 @@ It needs the launcher, so first [keep it running](#keep-it-running). What a pers
 
 ## Its files
 
-| File                                       | What it is                                                                   |
-| ------------------------------------------ | ---------------------------------------------------------------------------- |
-| `~/.config/fleet-node/node.json`           | The hub, this machine's name, and the credential. For its owner alone        |
-| `~/.config/fleet-node/policy.json`         | What a hub may ask                                                           |
-| `~/.local/state/fleet-node/audit.jsonl`    | Each order that was taken or refused, and what came of it                    |
-| `~/.local/state/fleet-node/claims/`        | One small file for each order of the last 48 hours, so only one node runs it |
-| `~/.local/state/fleet-node/outbox.json`    | Results that the hub does not have yet                                       |
-| `~/.local/state/fleet-node/status.json`    | How the last request went                                                    |
-| `~/.local/state/fleet-node/os-update.json` | There while a system update runs                                             |
-| `~/.local/state/fleet-node/update.json`    | Which version of `fleet-node` runs, and which one is on its way              |
-| `~/.local/lib/fleet-node/launcher.mjs`     | The launcher, which the system starts                                        |
-| `~/.local/lib/fleet-node/versions/`        | A folder for each version of the program                                     |
-| `~/.local/state/fleet-node/run.log`        | On macOS, what the node printed when launchd runs it                         |
+| File                                       | What it is                                                                                            |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `~/.config/fleet-node/node.json`           | The hub, this machine's name, and the credential. For its owner alone                                 |
+| `~/.config/fleet-node/policy.json`         | What a hub may ask                                                                                    |
+| `~/.config/fleet-node/local.json`          | What this machine does of its own accord                                                              |
+| `~/.local/share/fleet-node/history.db`     | How busy this machine was. SQLite puts two more files beside it. Stop the node before you delete them |
+| `~/.local/state/fleet-node/audit.jsonl`    | Each order that was taken or refused, and what came of it                                             |
+| `~/.local/state/fleet-node/claims/`        | One small file for each order of the last 48 hours, so only one node runs it                          |
+| `~/.local/state/fleet-node/outbox.json`    | Results that the hub does not have yet                                                                |
+| `~/.local/state/fleet-node/status.json`    | How the last request went                                                                             |
+| `~/.local/state/fleet-node/os-update.json` | There while a system update runs                                                                      |
+| `~/.local/state/fleet-node/update.json`    | Which version of `fleet-node` runs, and which one is on its way                                       |
+| `~/.local/lib/fleet-node/launcher.mjs`     | The launcher, which the system starts                                                                 |
+| `~/.local/lib/fleet-node/versions/`        | A folder for each version of the program                                                              |
+| `~/.local/state/fleet-node/run.log`        | On macOS, what the node printed when launchd runs it                                                  |
 
 - **The launcher checks what it starts.** The folder of the program, `versions/`, the version's own folder and its `dist/cli.js` must be yours, be no
   links, and be closed to writes by others, and so must `update.json`. If not, it says why and starts nothing.
 - **Nobody else may be able to change these folders.** `~/.config/fleet-node`, `~/.local/state/fleet-node` and its `claims/`, and
   `~/.local/lib/fleet-node` and its `versions/` must be real folders and not links, be yours, and be closed to writes by others. If not, `run` and `join` stop before they read, write or
-  send anything, and say what to do. A running node doesn't check again until it is started again.
+  send anything, and say what to do. A running node doesn't check again until it is started again. `~/.local/share/fleet-node` is held to
+  the same, but a fault there only turns the history off.
 - **The folders above them are not checked,** such as your home folder. Whoever can change those can swap these.
 - **With no audit line, nothing runs.** When the log can't be written, or has a line in the middle that can't be read, the node takes
   no orders until it is started again. It still sends its readings. `fleet-node status` says why.

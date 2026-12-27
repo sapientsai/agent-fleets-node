@@ -15,6 +15,7 @@ import { HELPER_HINTS, helperText, sudoersHints, sudoersText } from "./helper"
 import { ask } from "./hub"
 import { install, launcherPath } from "./install"
 import { HEALTHY, LAUNCHER_ENV, nodePath, SETTLED } from "./launcher"
+import { loadLocal } from "./local"
 import { log } from "./log"
 import { type NodeStatus, runNode, statusPath } from "./node"
 import { loadOutbox } from "./outbox"
@@ -141,6 +142,10 @@ const statusIn = (v: unknown): Either<Error, NodeStatus> =>
     ? Right(v as NodeStatus)
     : Left(new Error("it is not a version 1 status"))
 const secondsAgo = (at: number): string => `${Math.max(0, Math.round((Date.now() - at) / 1000))} s ago`
+const historyLine = ({ history }: NodeStatus): string => {
+  if (history === undefined) return "none yet"
+  return history.off === null ? `samples kept on this machine: ${history.kept}` : `off: ${history.off}`
+}
 const status = (places: Places, out: Out): number => {
   const fault = folderFault(places)
   if (fault.isSome()) {
@@ -169,6 +174,12 @@ const status = (places: Places, out: Out): number => {
       out(`jobs      ${jobs.length === 0 ? "none" : jobs.map(([name]) => name).join(", ")}`)
     },
   )
+  loadLocal(places).fold(
+    (e) => out(`local     nothing is done of its own accord: ${e.message}`),
+    ({ unknown }) => {
+      if (unknown.length > 0) out(`ignored   ${unknown.join(", ")} in local.json (this version doesn't know it)`)
+    },
+  )
   readOwn(statusPath(places), false)
     .flatMap(jsonIn)
     .flatMap(statusIn)
@@ -177,6 +188,7 @@ const status = (places: Places, out: Out): number => {
       (s) => {
         out(`last sync ${secondsAgo(s.at)}, ${s.why ?? `the hub answered, reading ${s.reading ?? "none"}`}`)
         out(`orders    ${s.ordersOff === null ? "taken" : `not taken: ${s.ordersOff}`}`)
+        out(`history   ${historyLine(s)}`)
       },
     )
   loadOutbox(places, Date.now()).fold(

@@ -395,6 +395,18 @@ describe("after the switch", () => {
     w.open()
     expect([results(w.p).length, versionsOf(w.p)]).toEqual([1, [NEXT]])
   })
+  it.each([
+    ["that waits", { pending: { version: "0.3.0", id: randomUUID() } }],
+    ["on trial", { trial: { version: "0.3.0", id: randomUUID(), startedAt: 1, crashes: 0 } }],
+  ])("keeps the version %s when an update before it is told as done, and no other", async (_, now) => {
+    const last = { version: PROGRAM_VERSION, id: ID, outcome: "done", why: null, at: 9 }
+    const w = await world({ pointer: { previous: "0.0.9", last, ...now } })
+    taken(w.p)
+    for (const v of ["0.0.8", "0.0.9", PROGRAM_VERSION, "0.3.0"])
+      mkdirSync(join(w.p.code, "versions", v), { recursive: true })
+    w.open()
+    expect([results(w.p).length, versionsOf(w.p)]).toEqual([1, ["0.0.9", PROGRAM_VERSION, "0.3.0"]])
+  })
   it("tells of it after a good sync when the launcher's word was lost, and before it takes another order", async () => {
     const w = await world({ pointer: { current: "0.0.9", trial: { ...COMING, startedAt: 1, crashes: 0 } } })
     taken(w.p)

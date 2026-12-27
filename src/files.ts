@@ -19,16 +19,19 @@ import { codeOf } from "fleet-collector"
 import { type Either, Left, None, Option, Right, Try } from "functype"
 
 export type Places = {
-  /** `node.json` and `policy.json`. */
+  /** `node.json`, `policy.json` and `local.json`. */
   readonly config: string
   /** `audit.jsonl`, `claims/`, `outbox.json`, `status.json` and `update.json`. */
   readonly state: string
+  /** `history.db`. */
+  readonly data: string
   /** The launcher, and `versions/` with a folder for each version of this program. */
   readonly code: string
 }
 export const placesIn = (home: string): Places => ({
   config: join(home, ".config", "fleet-node"),
   state: join(home, ".local", "state", "fleet-node"),
+  data: join(home, ".local", "share", "fleet-node"),
   code: join(home, ".local", "lib", "fleet-node"),
 })
 
