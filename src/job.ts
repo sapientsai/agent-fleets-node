@@ -15,6 +15,8 @@ export const GRACE_MS = 5000
 const DRAIN_MS = 500
 const POLL_MS = 50
 export const PLAIN_PATH = "/usr/bin:/bin"
+/** All that a program started by the node gets of the node's own environment. */
+export const plainEnv = (): NodeJS.ProcessEnv => ({ PATH: process.env.PATH ?? PLAIN_PATH, HOME: homedir() })
 
 export type Ended = Omit<OrderResult, "id">
 export type Running = {
@@ -60,7 +62,7 @@ export const runJob = (job: Job, now: () => number = Date.now): Running => {
   const child = Try(() =>
     spawn(job.program, [...job.args], {
       ...{ cwd: job.cwd, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"] as const },
-      env: { PATH: process.env.PATH ?? PLAIN_PATH, HOME: homedir() },
+      env: plainEnv(),
     }),
   )
   const notStarted = (e: Error): void =>

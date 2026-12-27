@@ -2,25 +2,14 @@
  * `audit.jsonl` and `claims/`: what this node took on and what came of it. The log is also what tells an order that was seen
  * before, so a line is on the disk before anything runs, and with no line nothing does.
  */
-import {
-  closeSync,
-  fstatSync,
-  fsyncSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs"
+import { fstatSync, fsyncSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { codeOf } from "fleet-collector"
-import { type Either, Left, None, Option, Right, Try, type Wire } from "functype"
+import { type Either, Left, Option, Right, Try, type Wire } from "functype"
 
 import { type Approval, idIn, type OrderResult, resultIn, type UpdateArgs } from "./contract"
-import { because, jsonIn, makeOwnDir, type Places, settleDir } from "./files"
+import { because, createOnce, jsonIn, makeOwnDir, type Places, settleDir, withFile } from "./files"
 import { MOST_TIMEOUT_SEC } from "./policy"
 
 /** Who approved it, and the text of a command or the very version, or nobody could tell later what ran. */
@@ -58,22 +47,16 @@ export const append = (places: Places, line: AuditLine): Either<Error, void> =>
     const path = auditPath(places)
     makeOwnDir(places.state)
     const isNew = !Try(() => statSync(path)).isSuccess()
-    const fd = openSync(path, "a+", 0o600)
-    try {
+    const add = (fd: number): void => {
       const torn = isCut(fd) ? `\n${JSON.stringify({ event: "torn", at: line.at })}\n` : ""
       writeFileSync(fd, `${torn}${JSON.stringify(line)}\n`)
       fsyncSync(fd)
-    } finally {
-      closeSync(fd)
     }
+    withFile(path, "a+", add, 0o600)
     if (isNew) settleDir(places.state)
   }).toEither((e) => new Error(`the audit log can't be written: ${because(e).message}`))
 /** How far the log goes now. */
-export const auditBytes = (places: Places): number =>
-  Try(() => statSync(auditPath(places)).size).fold(
-    () => 0,
-    (n) => n,
-  )
+export const auditBytes = (places: Places): number => Try(() => statSync(auditPath(places)).size).getOrElse(() => 0)
 
 type Whole = { readonly event: string }
 const KNOWN: ReadonlyArray<string> = ["started", "torn", "bad-order", "taken", "result"] satisfies ReadonlyArray<
@@ -123,32 +106,20 @@ export const readAudit = (places: Places, from = 0): Either<Error, ReadonlyArray
  * another one that starts meanwhile can tell a job that runs from one that was left behind.
  */
 export const claim = (places: Places, id: string): Either<Error, boolean> =>
-  // By itself, because a folder that can't be made for a file of its name also fails with EEXIST.
-  Try(() => makeOwnDir(claimsDir(places)))
-    .toEither(because)
-    .flatMap(() =>
+  createOnce(join(claimsDir(places), id), String(process.pid), false)
+    .flatMap((isMade) =>
       Try(() => {
-        writeFileSync(join(claimsDir(places), id), String(process.pid), { mode: 0o600, flag: "wx" })
-        settleDir(claimsDir(places))
-      }).fold<Either<Error, boolean>>(
-        (e) => (codeOf(e) === "EEXIST" ? Right(false) : Left(because(e))),
-        () => Right(true),
-      ),
+        if (isMade) settleDir(claimsDir(places))
+        return isMade
+      }).toEither(because),
     )
     .mapLeft((e) => new Error(`an order can't be claimed: ${e.message}`))
 export const claims = (places: Places): ReadonlyArray<string> =>
-  Try(() => readdirSync(claimsDir(places)))
-    .fold<ReadonlyArray<string>>(
-      () => [],
-      (names) => names,
-    )
+  Try<ReadonlyArray<string>>(() => readdirSync(claimsDir(places)))
+    .getOrElse(() => [])
     .filter((id) => idIn({ id }).isSome())
 
-const ageOf = (path: string, now: number): Option<number> =>
-  Try(() => now - statSync(path).mtimeMs).fold(
-    () => None<number>(),
-    (age) => Option(age),
-  )
+const ageOf = (path: string, now: number): Option<number> => Try(() => now - statSync(path).mtimeMs).toOption()
 const isRunning = (pid: number): boolean =>
   Try(() => process.kill(pid, 0)).fold(
     (e) => codeOf(e) === "EPERM",
@@ -160,10 +131,7 @@ const isRunning = (pid: number): boolean =>
  */
 export const isHeld = (places: Places, id: string, now: number): boolean => {
   const path = join(claimsDir(places), id)
-  const pid = Try(() => Number(readFileSync(path, "utf8"))).fold(
-    () => 0,
-    (n) => n,
-  )
+  const pid = Try(() => Number(readFileSync(path, "utf8"))).getOrElse(() => 0)
   const isPid = Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid
   return isPid && ageOf(path, now).exists((age) => age < (MOST_TIMEOUT_SEC + 60) * 1000) && isRunning(pid)
 }

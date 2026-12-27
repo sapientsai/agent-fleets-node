@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { type Either, Left, Right, Try } from "functype"
 
 import { joinAnswerIn, joinRequestIn } from "./contract"
-import { jsonIn, type Places, readOwn, replaceOwn } from "./files"
+import { loadOwn, type Places, replaceOwn } from "./files"
 
 export type NodeConfig = { readonly hub: string; readonly host: string; readonly credential: string }
 
@@ -33,10 +33,6 @@ const configIn = (v: unknown): Either<Error, NodeConfig> => {
     .flatMap(() => hubIn(String(hub)))
     .map((url) => ({ hub: url, host: String(host), credential: String(credential) }))
 }
-export const loadConfig = (places: Places): Either<Error, NodeConfig> =>
-  readOwn(configPath(places), true)
-    .flatMap(jsonIn)
-    .flatMap(configIn)
-    .mapLeft((e) => new Error(`node.json can't be used: ${e.message}`))
+export const loadConfig = (places: Places): Either<Error, NodeConfig> => loadOwn(configPath(places), true, configIn)
 export const saveConfig = (places: Places, { hub, host, credential }: NodeConfig): Either<Error, void> =>
   replaceOwn(configPath(places), { nodeVersion: 1, hub, host, credential })

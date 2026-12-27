@@ -67,23 +67,22 @@ const foldersFor = (places: Places): Either<Error, boolean> =>
         .toEither((e) => new Error(`the state folder can't be made: ${because(e).message}`))
         .map(() => isNew),
     )
-const joinAs = async (places: Places, joining: Joining, out: Out): Promise<number> => {
+const joinAs = (places: Places, joining: Joining, out: Out): Promise<number> =>
   // Before the token is spent, because this shows whether the folders can be written.
-  const made = foldersFor(places)
-  if (made.isLeft()) return fails(1, made.value.message)
-  const path = policyPath(places)
-  const kept = made.fold(
-    () => "",
-    (isNew) => (isNew ? `everything is denied until you change ${path}` : `kept the policy that was there: ${path}`),
-  )
-  return (await credentialFrom(places, joining)).fold(
+  foldersFor(places).foldAsync(
     (e) => fails(1, e.message),
-    () => {
-      out(`joined as ${joining.host}\n${kept}`)
-      return 0
+    async (isNew) => {
+      const path = policyPath(places)
+      const kept = isNew ? `everything is denied until you change ${path}` : `kept the policy that was there: ${path}`
+      return (await credentialFrom(places, joining)).fold(
+        (e) => fails(1, e.message),
+        () => {
+          out(`joined as ${joining.host}\n${kept}`)
+          return 0
+        },
+      )
     },
   )
-}
 /** Only in folders that nobody else can change. Before anything there is read or written, and before anybody is asked. */
 const inOwnFolders = (places: Places, go: () => Promise<number>): Promise<number> =>
   folderFault(places).foldAsync(go, (why) => fails(1, why))

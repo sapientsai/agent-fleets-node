@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { Either, Left, None, Option, Ref, Right, Try, type Wire } from "functype"
 
 import type { UpdateArgs } from "./contract"
-import { because, jsonIn, makeOwnDir, type Places, versionsDir } from "./files"
+import { because, jsonIn, makeOwnDir, passes, type Places, versionsDir } from "./files"
 import { putVersion } from "./install"
 import { PLAIN_PATH } from "./job"
 import { PROGRAM } from "./launcher"
@@ -149,12 +149,7 @@ export const stage = async (o: Staging): Promise<Either<Error, void>> => {
     try {
       rmSync(dir, { recursive: true, force: true })
       return unpack(bytes, dir)
-        .flatMap(() =>
-          faultOf(dir, o).fold<Either<Error, void>>(
-            () => Right(undefined),
-            (why) => Left(new Error(why)),
-          ),
-        )
+        .flatMap(() => passes(faultOf(dir, o)))
         .flatMap(() => filesIn(dir))
         .flatMap((files) => putVersion(places, args.version, dir, files))
     } finally {

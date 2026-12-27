@@ -1,7 +1,6 @@
 /** Has the helper do one of its three things as root. The node may not signal what belongs to root, so it can only wait or let go. */
 import { spawn } from "node:child_process"
 import { lstatSync, readFileSync, type Stats, statSync } from "node:fs"
-import { homedir } from "node:os"
 import { dirname } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 
@@ -11,7 +10,7 @@ import { None, Option, Ref, Try } from "functype"
 import { tailOf } from "./contract"
 import { OTHERS_WRITE } from "./files"
 import { HELPER, helperVersionIn, SYSTEMD, UPDATE_UNIT, type Verb } from "./helper"
-import { type Ended, keepEnd, PLAIN_PATH } from "./job"
+import { type Ended, keepEnd, plainEnv } from "./job"
 
 /** Given only in code. Nothing in the environment or in a file can name another. */
 export type RootTools = {
@@ -32,12 +31,11 @@ export const ROOT_TOOLS: RootTools = {
 const ASK_MS = 10_000
 const DRAIN_MS = 500
 
-const envOf = (): NodeJS.ProcessEnv => ({ PATH: process.env.PATH ?? PLAIN_PATH, HOME: homedir() })
 type Said = { readonly isYes: boolean; readonly text: string }
 /** One short question. None when it could not be asked, or was not answered in time. */
 const ask = (program: string, args: ReadonlyArray<string>): Promise<Option<Said>> => {
   const { promise, resolve } = Promise.withResolvers<Option<Said>>()
-  const child = Try(() => spawn(program, [...args], { stdio: ["ignore", "pipe", "ignore"], env: envOf() }))
+  const child = Try(() => spawn(program, [...args], { stdio: ["ignore", "pipe", "ignore"], env: plainEnv() }))
   child.fold(
     () => resolve(None()),
     (c) => {
@@ -115,7 +113,7 @@ export const runRoot = (
   const { promise: gone, resolve: leave } = Promise.withResolvers<void>()
   const child = Try(() =>
     spawn(tools.sudo, ["-n", tools.helper, verb], {
-      ...{ cwd: "/", shell: false, detached: true, stdio: ["pipe", "pipe", "pipe"] as const, env: envOf() },
+      ...{ cwd: "/", shell: false, detached: true, stdio: ["pipe", "pipe", "pipe"] as const, env: plainEnv() },
     }),
   )
   const notStarted = (e: Error): void => {

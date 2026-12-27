@@ -7,7 +7,7 @@ import { join } from "node:path"
 
 import { type Either, Left, Option, Right } from "functype"
 
-import { jsonIn, type Places, readOwn, replaceOwn } from "./files"
+import { jsonIn, loadOwn, type Places, readOwn, replaceOwn } from "./files"
 import { type Coming, type Last as StateLast, stateIn, type Trial } from "./launcher"
 
 export type Last = Omit<StateLast, "why"> & { readonly why: Option<string> }
@@ -35,11 +35,7 @@ export const pointerIn = (v: unknown): Either<Error, Pointer> => {
   })
 }
 export const pointerPath = (places: Places): string => join(places.state, "update.json")
-export const loadPointer = (places: Places): Either<Error, Pointer> =>
-  readOwn(pointerPath(places), false)
-    .flatMap(jsonIn)
-    .flatMap(pointerIn)
-    .mapLeft((e) => new Error(`update.json can't be used: ${e.message}`))
+export const loadPointer = (places: Places): Either<Error, Pointer> => loadOwn(pointerPath(places), false, pointerIn)
 /** Asks the launcher for the switch, which it makes when this program has ended. Nothing else in the file changes. */
 export const askForSwitch = (places: Places, coming: Coming): Either<Error, void> =>
   readOwn(pointerPath(places), false)
