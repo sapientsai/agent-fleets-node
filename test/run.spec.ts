@@ -398,6 +398,16 @@ describe("whether the node works", () => {
     await node.sync()
     expect(node.isHealthy()).toBe(false)
   })
+  it("answers no second order after one that couldn't be written down, not even to refuse it", async () => {
+    const { hub, p, node } = await setUp()
+    rmSync(auditPath(p))
+    mkdirSync(auditPath(p))
+    const [first, second] = [refresh({ action: "paint-the-moon" }), refresh({ action: "paint-the-moon" })]
+    hub.orders.push(first, second)
+    await node.sync()
+    await node.sync()
+    expect(hub.results.map((r) => r.id)).toEqual([first.id])
+  })
 })
 
 describe("files that a newer version wrote", () => {

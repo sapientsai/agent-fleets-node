@@ -1,5 +1,6 @@
 /** A made-up hub on loopback, and a node's folders, for the tests of `src`. */
 import { randomUUID } from "node:crypto"
+import { type ChildProcess, spawn, type SpawnOptions } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
@@ -31,6 +32,23 @@ export const tempHome = (): string => {
 export const places = (): Places => placesIn(tempHome())
 export const put = (path: string, text: string, mode = 0o600): void => writeFileSync(path, text, { mode })
 type JobFile = { readonly command: ReadonlyArray<string>; readonly cwd: string; readonly timeoutSec: number }
+/**
+ * Starts a launcher in a group of its own. `endAll` ends it with every program that it started, also when what should have ended
+ * them is broken, so that a test that fails leaves nothing behind.
+ */
+export const spawnGroup = (args: ReadonlyArray<string>, options: SpawnOptions) => {
+  const child: ChildProcess = spawn(NODE, [...args], { ...options, detached: true })
+  const endAll = (): void => {
+    try {
+      process.kill(-child.pid!, "SIGKILL")
+    } catch {
+      // All of them have ended.
+    }
+  }
+  return { child, endAll }
+}
+/** A program that stays, and ends with its launcher as the real one does. In braces, so that it can follow an `if`. */
+export const HANGS = `{ process.on("disconnect", () => process.exit(0)); setInterval(() => {}, 1000) }`
 /** A job that runs this script with Node. */
 export const script = (code: string, timeoutSec = 20): JobFile => ({
   command: [NODE, "-e", code],

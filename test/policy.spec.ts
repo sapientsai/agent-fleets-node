@@ -25,6 +25,10 @@ describe("a policy", () => {
     expect(p.allowed).toEqual(["refresh-reading", "run-job"])
     expect(p.jobs).toEqual([["tests", { program: "/usr/bin/true", args: ["a b"], cwd: "/", timeoutSec: 5 }]])
   })
+  it("tells the first of its bad jobs", () => {
+    const jobs = { tests: JOB, one: { ...JOB, cwd: "here" }, two: { ...JOB, timeoutSec: 0 } }
+    expect(why(policyIn({ ...POLICY, jobs }))).toBe("the cwd of one must be a full path")
+  })
   it("takes every word but allow as a no, and so an action that it doesn't name", () => {
     for (const word of ["deny", "approve", "ALLOW", "", true, null, 1, ["allow"]]) {
       const p = policyIn({ ...POLICY, actions: { ...ALL, "run-job": word } }).orThrow()

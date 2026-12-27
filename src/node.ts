@@ -38,7 +38,7 @@ import { loadOutbox, saveOutbox } from "./outbox"
 import { askForSwitch, loadPointer, type Pointer } from "./pointer"
 import { type Job, loadPolicy, mayDo, type Policy } from "./policy"
 import { helperVersion, isUpdating, ROOT_TOOLS, rootFault, type RootTools, runRoot } from "./root"
-import { FETCH_MS, keepOnly, stage } from "./stage"
+import { dropVersion, FETCH_MS, keepOnly, stage } from "./stage"
 import { forgetUpdate, noteUpdate, updateNoted } from "./updating"
 import { compareVersions } from "./version"
 
@@ -192,20 +192,27 @@ export const openNode = ({
   })
 
   const pointerNow = (): Option<Pointer> => loadPointer(places).toOption()
+  /** The last update that this run knows to be told, so that the log is not read through after every sync. */
+  const lastSettled = Ref(None<string>())
   /** What `update.json` says of the last update, when the hub was not told yet. Only the version that ends up running gets here. */
   const settleUpdate = (): void =>
-    pointerNow().forEach(({ current, previous, last }) => {
+    pointerNow().forEach(({ current, previous, pending, trial, last }) => {
       last
-        .filter(({ id }) => !isTold(id))
-        .forEach(({ id, outcome, why, at }) => {
+        .filter(({ id }) => !lastSettled.getAndSet(Option(id)).contains(id) && !isTold(id))
+        .forEach(({ id, version, outcome, why, at }) => {
           const startedAt = readAudit(places)
             .toOption()
             .flatMap((lines) => Option(lines.find((l) => l.event === "taken" && l.id === id)))
             .map((l) => l.at)
             .getOrElse(() => at)
           known.set(known.get().add(id))
-          if (outcome === "done")
-            keepOnly(places, List.of(PROGRAM_VERSION, current).concat(previous.toList()).toArray())
+          const kept = List.of(PROGRAM_VERSION, current).concat(previous.toList())
+          const coming = pending
+            .map((c) => c.version)
+            .toList()
+            .concat(trial.map((c) => c.version).toList())
+          if (outcome === "done") keepOnly(places, kept.toArray())
+          else if (!kept.concat(coming).contains(version)) dropVersion(places, version)
           finish(
             outcome === "done"
               ? { ...{ id, state: "done", why: null, exitCode: null, startedAt }, endedAt: now(), tail: null }
@@ -556,6 +563,8 @@ export const openNode = ({
       outbox.set(outbox.get().filter((r) => !sent.includes(r.id)))
       save()
     }
+    // The launcher's word can be lost. Before any order, since a new update would put its files where the old ones are taken away.
+    settleUpdate()
     const asked = await handle(value.orders, host)
     wasHeard.set(true)
     note(None(), Option(value.reading))

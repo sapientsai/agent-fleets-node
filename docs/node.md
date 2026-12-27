@@ -205,7 +205,7 @@ It needs the launcher, so first [keep it running](#keep-it-running). What a pers
 - **It is refused** for the version that runs or an older one, while another such update is under way, and when no launcher started the node.
   To go to an older version, [do it by hand](#keep-it-running).
 - **An update waits until a job has ended.** While it gets the file, only `refresh-reading` is done.
-- **The version before is kept,** and older ones are taken away once the new one has proven itself.
+- **The version before is kept,** and older ones are taken away once the new one has proven itself. One that was given up is taken away too.
 - **It never changes the launcher, the helper or the sudoers lines.** When a version needs a newer launcher, the order fails and says so. Then run
   `npx fleet-node@<version> install` by hand, and restart the service.
 - **To get the file from elsewhere,** set `FLEET_NODE_REGISTRY` to the address of another registry in the service's environment. The hash still

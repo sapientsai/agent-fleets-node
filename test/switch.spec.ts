@@ -2,7 +2,7 @@
  * A whole update, with the program as it is built, a launcher that is the real one but for its times, a made-up hub and a
  * registry on this machine. Each ends with the right version running, and one result.
  */
-import { type ChildProcess, spawn, spawnSync } from "node:child_process"
+import { type ChildProcess, spawnSync } from "node:child_process"
 import { mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -12,7 +12,7 @@ import { readAudit } from "../src/audit"
 import type { OrderResult } from "../src/contract"
 import { type Places, placesIn } from "../src/files"
 import { pointerPath } from "../src/pointer"
-import { approveAll, command, fakeHub, high, joined, NODE, put, tempHome, textOf } from "./fixture"
+import { approveAll, command, fakeHub, HANGS, high, joined, put, spawnGroup, tempHome, textOf } from "./fixture"
 import { packageOf, type Packed, registry, versionOf } from "./registry"
 
 const [OLD, NEXT] = ["0.1.0", "0.2.0"]
@@ -34,8 +34,6 @@ beforeAll(() => {
   built = readFileSync(join(dist, "cli.js"), "utf8")
 }, 120_000)
 
-/** Stays, and ends with its launcher as the real one does. */
-const HANGS = `process.on("disconnect", () => process.exit(0)); setInterval(() => {}, 1000)`
 /** A machine that runs 0.1.0 under its launcher, and can get these versions. `after` is this test's own, since they run side by side. */
 const world = async (after: (f: () => void) => void, packed: Readonly<Record<string, Packed>>) => {
   const [hub, npm, home] = [await fakeHub(), await registry(packed), tempHome()]
@@ -49,12 +47,12 @@ const world = async (after: (f: () => void) => void, packed: Readonly<Record<str
   put(pointerPath(p), JSON.stringify(PLAIN))
   const said: Array<string> = []
   const start = (): ChildProcess => {
-    const child = spawn(NODE, ["--import", "tsx", "test/quick-launch.ts"], {
+    const { child, endAll } = spawnGroup(["--import", "tsx", "test/quick-launch.ts"], {
       env: { PATH: process.env.PATH, HOME: home, FLEET_NODE_REGISTRY: npm.url },
       stdio: ["ignore", "ignore", "pipe"],
     })
     child.stderr!.on("data", (b: Buffer) => void said.push(b.toString("utf8")))
-    after(() => void child.kill("SIGKILL"))
+    after(endAll)
     return child
   }
   const order = (version: string, { integrity }: Packed) => {

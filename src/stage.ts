@@ -157,12 +157,11 @@ export const stage = async (o: Staging): Promise<Either<Error, void>> => {
     }
   })
 }
+/** Takes away one version. */
+export const dropVersion = (places: Places, version: string): void =>
+  void Try(() => rmSync(join(versionsDir(places), version), { recursive: true, force: true }))
 /** Takes away every other version, and what a crash left there. */
 export const keepOnly = (places: Places, versions: ReadonlyArray<string>): void =>
   Try(() => readdirSync(versionsDir(places)))
     .toOption()
-    .forEach((names) =>
-      names
-        .filter((name) => !versions.includes(name))
-        .forEach((name) => void Try(() => rmSync(join(versionsDir(places), name), { recursive: true, force: true }))),
-    )
+    .forEach((names) => names.filter((name) => !versions.includes(name)).forEach((name) => dropVersion(places, name)))

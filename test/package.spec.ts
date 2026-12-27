@@ -12,7 +12,7 @@ import { batchBytes } from "../src/contract"
 import { placesIn } from "../src/files"
 import { batches } from "../src/fixtures"
 import { LAUNCHER_VERSION } from "../src/launcher"
-import { fakeHub, joined, tempHome } from "./fixture"
+import { fakeHub, joined, spawnGroup, tempHome } from "./fixture"
 
 const BUNDLED = ["fleet-collector", "functype", "functype-log"]
 type Package = Readonly<Record<"name" | "version" | "license", string>> & {
@@ -176,8 +176,8 @@ describe("what is built", () => {
     expect([put.status, put.stderr]).toEqual([0, ""])
     const launcher = join(p.code, "launcher.mjs")
     const start = () => {
-      const child = spawn(process.execPath, [launcher], { env, stdio: ["ignore", "ignore", "pipe"] })
-      onTestFinished(() => void child.kill("SIGKILL"))
+      const { child, endAll } = spawnGroup([launcher], { env, stdio: ["ignore", "ignore", "pipe"] })
+      onTestFinished(endAll)
       const over = new Promise((done) => child.once("exit", (code, signal) => done(code ?? signal)))
       // The program holds this pipe too, so it closes only when both have ended.
       const allOver = new Promise((done) => child.stderr.once("close", done))

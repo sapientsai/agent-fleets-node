@@ -64,7 +64,7 @@
     "@types/node": "^24.19.2",
     "@typescript/native": "npm:typescript@7.1.2",
     "fast-check": "^5.0.1",
-    "fleet-collector": "0.1.0",
+    "fleet-collector": "0.2.0",
     "functype": "2.6.0",
     "functype-log": "2.6.0",
     "oxfmt": "0.84.0",

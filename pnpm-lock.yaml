@@ -211,8 +211,8 @@ importers:
         specifier: ^5.0.1
         version: 5.0.1
       fleet-collector:
-        specifier: 0.1.0
-        version: 0.1.0
+        specifier: 0.2.0
+        version: 0.2.0
       functype:
         specifier: 2.6.0
         version: 2.6.0
@@ -1187,8 +1187,8 @@ packages:
   flatted@3.6.1:
     resolution: {integrity: sha512-y+dSAAo8rcx1/R6Z3XbZkNN2bou7nx+EhemVqSpklBZdLCxJbtCG4WnuGXrDanpFht8umbN0+4BLlf8wtDoLhg==}
 
-  fleet-collector@0.1.0:
-    resolution: {integrity: sha512-rapjn88VwC6OfCrcRBwApFEZqqDeak9j3GFq46xft4VbW2j56xkYIczaoC+/Z/hlOs8LxdaVMesJmLNGQjI57g==}
+  fleet-collector@0.2.0:
+    resolution: {integrity: sha512-3lC0UGhWcByaw634hIRJJKNNQhEpuo2yuH/MbqkJMbOSgNYNet166Q2u5V89fl0RjHfJ4ppMKTGIgYjcZ+ypZA==}
     engines: {node: '>=24'}
     hasBin: true
 
@@ -2378,7 +2378,7 @@ snapshots:
 
   flatted@3.6.1: {}
 
-  fleet-collector@0.1.0:
+  fleet-collector@0.2.0:
     dependencies:
       functype: 2.6.0
       functype-log: 2.6.0(functype@2.6.0)

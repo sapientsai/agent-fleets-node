@@ -12,6 +12,7 @@ publicHoistPattern:
 minimumReleaseAgeExclude:
   - "*functype*"
   - ts-builds
+  - fleet-collector
 
 # pnpm fails a clean install until each build script is allowed or refused. esbuild works without its own.
 allowBuilds:
