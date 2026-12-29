@@ -1,10 +1,11 @@
-/** A history that throws, which the real one never should. The node goes on as if it had none. */
+/** A history or an inventory that throws, which the real ones never should. The node goes on as if it had none. */
 import { readFileSync } from "node:fs"
 
 import { None } from "functype"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { History } from "../src/history"
+import type { Keeper } from "../src/inventory"
 import { type NodeStatus, openNode, statusPath } from "../src/node"
 import { fakeHub, jobOrder, joined, places, reading, refresh, script, writePolicy } from "./fixture"
 
@@ -30,13 +31,32 @@ vi.mock("../src/history", async (load) => {
   }
   return { ...real, openHistory }
 })
+vi.mock("../src/inventory", async (load) => {
+  const real = await load<typeof import("../src/inventory")>()
+  const call = <T>(name: string, value: T): T => {
+    bad.asked.push(name)
+    if (bad.calls.has(name)) throw new Error(`made up in ${name}`)
+    return value
+  }
+  const openInventory = (): Keeper => {
+    call("openInventory", 0)
+    return {
+      saw: () => call("saw", undefined),
+      runs: () => call("runs", undefined),
+      state: () => call("stateOfIt", { kept: 0, changedAt: None<number>(), off: None<string>() }),
+      close: () => call("closeIt", undefined),
+    }
+  }
+  return { ...real, openInventory }
+})
 beforeEach(() => {
   bad.calls.clear()
   bad.asked.splice(0)
 })
 
-describe("a history that throws", () => {
-  it.each(["open", "take", "state", "close", "epoch", "after"])(
+const OF_INVENTORY = ["openInventory", "saw", "runs", "stateOfIt", "closeIt"]
+describe("a history or an inventory that throws", () => {
+  it.each(["open", "take", "state", "close", "epoch", "after", ...OF_INVENTORY])(
     "in `%s` costs no sync, no order and no stop",
     async (name) => {
       bad.calls.add(name)
@@ -44,6 +64,8 @@ describe("a history that throws", () => {
       const p = joined(places(), hub.url)
       writePolicy(p, { long: script("setInterval(() => {}, 1000)") })
       const node = openNode({ places: p, read: (host) => Promise.resolve(reading(host)), limits: { tellMs: 0 } })
+      // Before any job, because it looks at the tools only while none runs.
+      await node.sync()
       const [first, long] = [refresh(), jobOrder("long")]
       hub.orders.push(first, long)
       await node.sync()
@@ -57,6 +79,8 @@ describe("a history that throws", () => {
       await node.close()
       expect(readFileSync(`${p.state}/outbox.json`, "utf8")).toContain(long.id)
       expect(bad.asked).toContain(name)
+      // One that throws costs the other nothing.
+      expect(bad.asked).toContain(OF_INVENTORY.includes(name) ? "close" : "closeIt")
     },
   )
 })

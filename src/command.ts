@@ -1,4 +1,4 @@
-/** `fleet-node join | run | status | install | units`. */
+/** `fleet-node join | run | status | inventory | install | units`. */
 import { existsSync } from "node:fs"
 import { homedir, hostname, userInfo } from "node:os"
 import { isAbsolute } from "node:path"
@@ -9,6 +9,7 @@ import { type Either, Left, List, None, Option, Right, Try } from "functype"
 
 import { hubIn, loadConfig, saveConfig } from "./config"
 import { isHigh, JOIN_VERSION, joinAnswerIn, joinRequestIn } from "./contract"
+import { type Fact, readFacts } from "./facts"
 import { because, jsonIn, makeOwnDir, type Places, placesIn, readOwn } from "./files"
 import { folderFault } from "./folders"
 import { HELPER_HINTS, helperText, sudoersHints, sudoersText } from "./helper"
@@ -25,6 +26,8 @@ import { unitHints, type UnitKind, unitText } from "./units"
 const USAGE = `fleet-node join <hub-url> <token> [--host <name>]   join a hub, with a token that it gave for this machine
 fleet-node run                                     ask the hub every 10 seconds, until stopped
 fleet-node status                                  what this node may do, and how its last request went
+fleet-node inventory [--json]                      what this machine has, and since when. It asks no hub
+                     --changes [--since <days>]    each change of that, the newest first
 fleet-node install [--set-current]                 put this version and its launcher in ~/.local/lib/fleet-node
 fleet-node units --systemd | --launchd             print a file that keeps it running, and say where to save it
                  [--node <path>]                   with this Node in it, by its full path
@@ -150,6 +153,22 @@ const historyLine = ({ history }: NodeStatus): string => {
     (why) => `${kept}. Not told to the hub: ${why}`,
   )
 }
+/** For a person and in one time zone, so that two machines can be set side by side. */
+const timeOf = (at: number): string =>
+  Try(() => new Date(at).toISOString().replace(/\.\d+Z$/, "Z")).getOrElse(() => "at a time that is no good")
+const inventoryLine = ({ inventory }: NodeStatus): string => {
+  if (inventory === undefined) return "none yet"
+  const { kept, changedAt, off } = inventory
+  const last = Option(changedAt).fold(
+    () => "",
+    (at) => `, the last ${timeOf(at)}`,
+  )
+  const facts = `changes kept on this machine: ${kept}${last}`
+  return Option(off).fold(
+    () => facts,
+    (why) => (kept === 0 ? `off: ${why}` : `${facts}. Not all are: ${why}`),
+  )
+}
 const healLines = ({ heal }: NodeStatus): ReadonlyArray<string> => {
   if (heal === undefined) return ["none yet"]
   if (heal.off !== null) return [`off: ${heal.off}`]
@@ -203,6 +222,7 @@ const status = (places: Places, out: Out): number => {
         out(`last sync ${secondsAgo(s.at)}, ${s.why ?? `the hub answered, reading ${s.reading ?? "none"}`}`)
         out(`orders    ${s.ordersOff === null ? "taken" : `not taken: ${s.ordersOff}`}`)
         out(`history   ${historyLine(s)}`)
+        out(`inventory ${inventoryLine(s)}`)
         healLines(s).forEach((line) => out(`heal      ${line}`))
       },
     )
@@ -212,6 +232,49 @@ const status = (places: Places, out: Out): number => {
   )
   return code
 }
+
+const DAY_MS = 24 * 60 * 60_000
+type Asked = { readonly isJson: boolean; readonly isChanges: boolean; readonly days: Option<number> }
+/** The newest of each thing, when that is there. */
+const hereNow = (facts: ReadonlyArray<Fact>): ReadonlyArray<Fact> =>
+  facts
+    .filter((f, i) => facts.findIndex((g) => g.kind === f.kind && g.name === f.name) === i && f.there)
+    .toSorted((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name))
+/** In columns, each as wide as its longest. */
+const tableOf = (rows: ReadonlyArray<ReadonlyArray<string>>): string =>
+  rows
+    .map((row) =>
+      row
+        .map((cell, i) => cell.padEnd(Math.max(...rows.map((r) => r[i]?.length ?? 0))))
+        .join("  ")
+        .trimEnd(),
+    )
+    .join("\n")
+const valueOf = ({ value, there }: Fact): string => (there ? (value ?? "gave no version") : "went away")
+const changesText = (facts: ReadonlyArray<Fact>, isJson: boolean): string => {
+  if (isJson) return JSON.stringify({ inventoryVersion: 1, changes: facts }, null, 2)
+  return facts.length === 0 ? "no changes" : tableOf(facts.map((f) => [timeOf(f.at), f.kind, f.name, valueOf(f)]))
+}
+const hereText = (facts: ReadonlyArray<Fact>, isJson: boolean): string => {
+  if (isJson) {
+    const here = facts.map(({ kind, name, value, at }) => ({ kind, name, value, since: at }))
+    return JSON.stringify({ inventoryVersion: 1, here }, null, 2)
+  }
+  return facts.length === 0
+    ? "nothing is known yet"
+    : tableOf(facts.map((f) => [f.kind, f.name, valueOf(f), `since ${timeOf(f.at)}`]))
+}
+/** From this machine's own file. It writes nothing. */
+const inventory = (places: Places, { isJson, isChanges, days }: Asked, out: Out): number =>
+  readFacts(places).fold(
+    (e) => fails(1, e.message),
+    (facts) => {
+      const from = days.map((d) => Date.now() - d * DAY_MS).getOrElse(() => 0)
+      const recent = facts.filter((f) => f.at >= from)
+      out(isChanges ? changesText(recent, isJson) : hereText(hereNow(facts), isJson))
+      return 0
+    },
+  )
 
 const prints = (made: Either<Error, string>, hints: ReadonlyArray<string>, out: Out): number =>
   made.fold(
@@ -277,6 +340,9 @@ export const nodeCommand = async (
         root: { type: "boolean" },
         node: { type: "string" },
         "set-current": { type: "boolean" },
+        json: { type: "boolean" },
+        changes: { type: "boolean" },
+        since: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     }),
@@ -294,7 +360,9 @@ export const nodeCommand = async (
     (command !== "units" && kinds.length > 0) ||
     (values.root === true && values.sudoers !== true) ||
     (values.node !== undefined && values.systemd !== true && values.launchd !== true) ||
-    (values["set-current"] === true && command !== "install")
+    (values["set-current"] === true && command !== "install") ||
+    ((values.json === true || values.changes === true) && command !== "inventory") ||
+    (values.since !== undefined && values.changes !== true)
   if (isStray) return fails(2, `that is no command of this program\n${USAGE}`)
   if (command === "join") return joinHub(places, rest, Option(values.host), out)
   if (command === "run") return inOwnFolders(places, () => run(places))
@@ -303,6 +371,12 @@ export const nodeCommand = async (
       Promise.resolve(installThis(places, program, values["set-current"] === true, out)),
     )
   if (command === "status") return status(places, out)
+  if (command === "inventory") {
+    const isDays = values.since === undefined || /^[1-9]\d{0,4}$/.test(values.since)
+    if (!isDays) return fails(2, "--since needs a whole number of days, from 1 to 99999")
+    const asked = { isJson: values.json === true, isChanges: values.changes === true }
+    return inventory(places, { ...asked, days: Option(values.since).map(Number) }, out)
+  }
   if (command === "units") {
     const node = Option(values.node).getOrElse(() => nodePath(process.argv0, process.execPath))
     if (!isAbsolute(node)) return fails(2, "--node needs the full path of Node")

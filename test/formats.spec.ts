@@ -120,7 +120,12 @@ describe.each([
     expect(json(statusPath(q))).toEqual({
       ...{ statusVersion: 1, at: expect.any(Number), why: null, reading: "kept", ordersOff: null },
       // 0.1.0 leaves out what it doesn't know in this file.
-      ...(trial === null ? { history: { kept: 0, off: null, notTold: null }, heal: { off: null, rules: [] } } : {}),
+      ...(trial === null
+        ? {
+            ...{ history: { kept: 0, off: null, notTold: null }, heal: { off: null, rules: [] } },
+            inventory: { kept: 1, changedAt: expect.any(Number), off: null },
+          }
+        : {}),
     })
     // Nor does it make anything that 0.1.0 doesn't.
     expect(existsSync(q.data)).toBe(trial === null)
