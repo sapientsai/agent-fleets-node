@@ -6,11 +6,12 @@ This file guides coding agents, and people, who work in this repository.
 
 `fleet-node` is a program for each machine. It asks a hub for work, and does only what the machine's own `policy.json` allows. The repository is `agent-fleets-node`, and on npm it is `fleet-node`. README.md is for a new reader, and `docs/node.md` describes all that it does.
 
-- `src/cli.ts` starts the program, and `src/command.ts` is its commands: `join`, `run`, `status`, `install` and `units`.
+- `src/cli.ts` starts the program, and `src/command.ts` is its commands: `join`, `run`, `status`, `inventory`, `install` and `units`.
 - `src/contract.ts` is what a hub and a node say to each other, as pure functions. It is published as `fleet-node/contract`.
 - `src/fixtures.ts` is made-up messages as plain data. It is published as `fleet-node/fixtures`.
 - `src/node.ts` is the node itself: it syncs, and takes and settles orders. `src/hub.ts` makes the requests.
 - `src/policy.ts` says what is allowed. `src/audit.ts` and `src/outbox.ts` keep what was done, and what the hub doesn't know yet.
+- `src/database.ts` opens a SQLite file. `src/store.ts` is `history.db`, with the samples that `src/history.ts` makes. `src/facts.ts` is `inventory.db`, with each change that `src/inventory.ts` finds in what `src/tools.ts` looked up.
 - `src/job.ts` runs a job or a command. `src/root.ts` asks `sudo` for the helper, whose text is in `src/helper.ts`.
 - `src/about.ts` is what the node tells of itself with each sync. `src/pointer.ts` reads `update.json`, and asks for a switch there.
 - `src/stage.ts` gets a new version, checks it and puts it in its folder. `src/version.ts` says which of two versions comes first.

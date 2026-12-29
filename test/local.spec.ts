@@ -14,14 +14,17 @@ const written = (text: string, mode = 0o600) => {
 }
 
 describe("local.json", () => {
-  it("is not needed: then history and tools are on, and there are no rules", () => {
+  it("is not needed: then history, tools and inventory are on, and there are no rules", () => {
     const p = places()
-    expect(loadLocal(p).orThrow()).toEqual({ history: true, tools: true, heal: [], unknown: [] })
+    expect(loadLocal(p).orThrow()).toEqual({ history: true, tools: true, inventory: true, heal: [], unknown: [] })
     expect(existsSync(p.config)).toBe(false)
   })
   it("turns each of them off, and what it leaves out is on", () => {
     expect(loadLocal(written(`{"localVersion":1,"history":false}`)).orThrow()).toMatchObject({
-      ...{ history: false, tools: true, heal: [] },
+      ...{ history: false, tools: true, inventory: true, heal: [] },
+    })
+    expect(localIn({ localVersion: 1, inventory: false }).orThrow()).toMatchObject({
+      ...{ history: true, tools: true, inventory: false, unknown: [] },
     })
     expect(localIn({ localVersion: 1, tools: false, heal: [{ name: "x" }] }).orThrow()).toMatchObject({
       ...{ history: true, tools: false, heal: [{ name: "x" }] },
@@ -36,8 +39,17 @@ describe("local.json", () => {
     ["no object", `[]`, "it is not a version 1 file"],
     ["null", `null`, "it is not a version 1 file"],
     ["another version", `{"localVersion":2}`, "it is not a version 1 file"],
-    ["a history that is a word", `{"localVersion":1,"history":"no"}`, "history and tools must be true or false"],
-    ["tools that are null", `{"localVersion":1,"tools":null}`, "history and tools must be true or false"],
+    [
+      "a history that is a word",
+      `{"localVersion":1,"history":"no"}`,
+      "history, tools and inventory must be true or false",
+    ],
+    ["tools that are null", `{"localVersion":1,"tools":null}`, "history, tools and inventory must be true or false"],
+    [
+      "an inventory that is a number",
+      `{"localVersion":1,"inventory":0}`,
+      "history, tools and inventory must be true or false",
+    ],
     ["rules that are no list", `{"localVersion":1,"heal":{}}`, "heal must be a list"],
   ])("is refused with %s", (_, text, why) => {
     expect(loadLocal(written(text)).fold(String, () => "")).toBe(`Error: local.json can't be used: ${why}`)

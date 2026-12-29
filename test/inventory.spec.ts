@@ -1,0 +1,527 @@
+/** What a machine has and when that changed: in the store, in a node, and as `fleet-node inventory` tells it. */
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { setTimeout as wait } from "node:timers/promises"
+
+import { None, Option } from "functype"
+import { afterEach, describe, expect, it, vi } from "vitest"
+
+import { PROGRAM_VERSION } from "../src/about"
+import type { Inventory } from "../src/contract"
+import type { Places } from "../src/files"
+import { dbPath } from "../src/database"
+import { type Fact, MOST_FACTS, openFacts, readFacts } from "../src/facts"
+import { keeperIn, openInventory } from "../src/inventory"
+import { localPath } from "../src/local"
+import { type Limits, type NodeStatus, openNode, statusPath } from "../src/node"
+import { pointerPath } from "../src/pointer"
+import { openStore, storePath } from "../src/store"
+import { call, fakeHub, joined, places, program, put, reading, refresh, tempHome, textOf, writePolicy } from "./fixture"
+
+const HOUR = 60 * 60_000
+const DAY = 24 * HOUR
+const T = Date.UTC(2026, 0, 2, 3, 4, 5)
+const ID = "0b8f5a52-6c1e-4d3a-9f27-000000000001"
+const SAMPLE = { at: 60_000, cpu: 1.5, ram: null, disk: 3, gpu: null, vram: null }
+const factsPath = (p: Places): string => dbPath(p, "inventory.db")
+const withDb = <T>(path: string, use: (db: DatabaseSync) => T): T => {
+  const db = new DatabaseSync(path)
+  try {
+    return use(db)
+  } finally {
+    db.close()
+  }
+}
+const world = (p = places()) => {
+  const warn = vi.fn<(text: string) => void>()
+  const store = openFacts(p, warn).orThrow()
+  return { p, warn, store, keeper: keeperIn(store, warn) }
+}
+const look = (at: number, tools: Readonly<Record<string, string | null>> | null, osRelease = "6.1"): Inventory => ({
+  ...{ at, osRelease },
+  tools: tools === null ? null : Object.entries(tools).map(([name, version]) => ({ name, version })),
+})
+/** All rows, the oldest first, without the kind. */
+const rows = (p: Places) =>
+  readFacts(p)
+    .orThrow()
+    .toReversed()
+    .map((f) => [f.at, f.name, f.there ? f.value : "gone"])
+
+describe("the changes of what a machine has", () => {
+  it("begin with all that the first look found, with its time", () => {
+    const { p, keeper, store } = world()
+    keeper.runs("1.0.0", T - 1)
+    keeper.saw(look(T, { node: "24.1", uv: null }))
+    expect(readFacts(p).orThrow().toReversed()).toEqual([
+      { at: T - 1, kind: "program", name: "fleet-node", value: "1.0.0", there: true },
+      { at: T, kind: "os", name: "release", value: "6.1", there: true },
+      { at: T, kind: "tool", name: "node", value: "24.1", there: true },
+      { at: T, kind: "tool", name: "uv", value: null, there: true },
+    ])
+    const { kept, changedAt, off } = keeper.state()
+    expect([kept, changedAt.orNull(), off.orNull()]).toEqual([4, T, null])
+    store.close()
+  })
+  it("get a row only for what differs, also after a start", () => {
+    const { p, keeper, store } = world()
+    keeper.runs("1.0.0", T)
+    keeper.saw(look(T + 1, { git: "2.1", uv: null }))
+    keeper.saw(look(T + 2, { git: "2.1", uv: null }))
+    store.close()
+    const again = world(p)
+    again.keeper.runs("1.0.0", T + 3)
+    again.keeper.saw(look(T + 4, { git: "2.1", uv: null }))
+    expect(rows(p)).toHaveLength(4)
+    again.keeper.runs("1.1.0", T + 5)
+    again.keeper.saw(look(T + 6, { git: "2.2", uv: "0.9" }, "6.2"))
+    expect(rows(p).slice(4)).toEqual([
+      [T + 5, "fleet-node", "1.1.0"],
+      [T + 6, "release", "6.2"],
+      [T + 6, "git", "2.2"],
+      [T + 6, "uv", "0.9"],
+    ])
+    again.store.close()
+  })
+  it("say that a tool is gone only after two looks in a row, once, and again when it is back", () => {
+    const { p, keeper, store } = world()
+    const see = (at: number, tools: Readonly<Record<string, string>>) => {
+      keeper.saw(look(at, { node: "24.1", ...tools }))
+      return rows(p).filter(([, name]) => name === "git")
+    }
+    expect(see(1, { git: "2.1" })).toEqual([[1, "git", "2.1"]])
+    expect(see(2, {})).toHaveLength(1)
+    // Found again, so the count starts anew.
+    expect(see(3, { git: "2.1" })).toHaveLength(1)
+    expect(see(4, {})).toHaveLength(1)
+    const gone = [
+      [1, "git", "2.1"],
+      [5, "git", "gone"],
+    ]
+    expect(see(5, {})).toEqual(gone)
+    expect([see(6, {}), see(7, {})]).toEqual([gone, gone])
+    expect(see(8, { git: "2.1" })).toEqual([...gone, [8, "git", "2.1"]])
+    store.close()
+  })
+  it("say that a tool is back also when it never gave a version", () => {
+    const { p, keeper, store } = world()
+    const seen = [{ uv: null }, {}, {}, { uv: null }]
+    seen.forEach((tools, i) => keeper.saw(look(i + 1, tools)))
+    expect(rows(p).filter(([, name]) => name === "uv")).toEqual([
+      [1, "uv", null],
+      [3, "uv", "gone"],
+      [4, "uv", null],
+    ])
+    store.close()
+  })
+  it("say nothing of tools while they are turned off, and no miss is counted then", () => {
+    const { p, keeper, store } = world()
+    keeper.saw(look(1, { git: "2.1" }))
+    keeper.saw(look(2, {}))
+    for (const at of [3, 4, 5]) keeper.saw(look(at, null, "6.2"))
+    expect(rows(p)).toEqual([
+      [1, "release", "6.1"],
+      [1, "git", "2.1"],
+      [3, "release", "6.2"],
+    ])
+    store.close()
+  })
+  it("say nothing of a release that is not known", () => {
+    const { p, keeper, store } = world()
+    keeper.saw(look(1, {}))
+    keeper.saw({ at: 2, osRelease: null, tools: [] })
+    keeper.saw({ at: 3, osRelease: null, tools: [] })
+    expect(rows(p)).toEqual([[1, "release", "6.1"]])
+    store.close()
+  })
+  it("are at most 10,000, and the newest of a name is never dropped", () => {
+    const { p, store } = world()
+    const fact = (at: number, name: string, value = String(at)): Fact => ({
+      at,
+      kind: "tool",
+      name,
+      value,
+      there: true,
+    })
+    store.add([fact(1, "old"), fact(2, "twice"), fact(3, "twice")]).orThrow()
+    store.add(Array.from({ length: MOST_FACTS }, (_, i) => fact(i + 10, "busy"))).orThrow()
+    expect([MOST_FACTS, store.count().kept]).toEqual([10_000, 10_000])
+    const left = rows(p)
+    expect(left.slice(0, 3)).toEqual([
+      [1, "old", "1"],
+      [3, "twice", "3"],
+      [12, "busy", "12"],
+    ])
+    expect(left.at(-1)).toEqual([MOST_FACTS + 9, "busy", String(MOST_FACTS + 9)])
+    store.add([fact(20_000, "busy")]).orThrow()
+    expect(rows(p).slice(0, 3)).toEqual([left[0], left[1], [13, "busy", "13"]])
+    store.close()
+  })
+  it("are written all or not at all, and tried again at the next look", () => {
+    const { p, keeper, warn } = world()
+    withDb(factsPath(p), (db) =>
+      db.exec("CREATE TRIGGER no BEFORE INSERT ON fact WHEN new.name = 'uv' BEGIN SELECT raise(ABORT, 'secret'); END"),
+    )
+    keeper.saw(look(1, { git: "2.1", uv: "0.9" }))
+    keeper.saw(look(2, { git: "2.1", uv: "0.9" }))
+    const why = "inventory.db: SQLite error 19"
+    expect(warn.mock.calls).toEqual([[`a change of what this machine has is not kept: ${why}`]])
+    expect([rows(p), keeper.state().off.orNull()]).toEqual([[], why])
+    withDb(factsPath(p), (db) => db.exec("DROP TRIGGER no"))
+    keeper.saw(look(3, { git: "2.1", uv: "0.9" }))
+    expect(rows(p).map(([at]) => at)).toEqual([3, 3, 3])
+    expect(keeper.state().off.isNone()).toBe(true)
+    keeper.close()
+    // A look that ends after the stop is nobody's fault.
+    keeper.saw(look(4, { git: "9.9" }))
+    expect([rows(p).length, warn.mock.calls.length]).toEqual([3, 1])
+  })
+  it("are only said to be lost when the keeping of them breaks", () => {
+    const { store, warn } = world()
+    const broken = {
+      ...store,
+      newest: () => {
+        throw new Error("secret")
+      },
+    }
+    const keeper = keeperIn(broken, warn)
+    expect(() => keeper.runs("1.0.0", 1)).not.toThrow()
+    expect(warn.mock.calls.flat().join()).toContain("is not kept: inventory.db: it broke")
+    expect(warn.mock.calls.flat().join()).not.toContain("secret")
+    store.close()
+  })
+  it.each([
+    ["is no database", (p: Places) => writeFileSync(factsPath(p), "some text ".repeat(500))],
+    ["has no table for them", (p: Places) => withDb(factsPath(p), (db) => db.exec("DROP TABLE fact"))],
+    ["is over 64 MB", (p: Places) => truncateSync(factsPath(p), 65 * 1024 * 1024)],
+  ])("go with a file that %s, begin again, and take no sample with them", (_, harm) => {
+    const { p, keeper, store } = world()
+    const history = openStore(p, () => undefined).orThrow()
+    history.add([SAMPLE]).orThrow()
+    history.close()
+    const before = readFileSync(storePath(p))
+    keeper.saw(look(1, { git: "2.1" }))
+    store.close()
+    harm(p)
+    const again = world(p)
+    expect(again.warn.mock.calls.flat().join()).toContain("inventory.db is thrown away and made again")
+    again.keeper.saw(look(9, { git: "2.1" }))
+    expect(rows(p).map(([at]) => at)).toEqual([9, 9])
+    again.store.close()
+    expect(readFileSync(storePath(p)).equals(before)).toBe(true)
+  })
+  it("stay when it is history.db that is broken", () => {
+    const { p, keeper, store } = world()
+    keeper.saw(look(1, { git: "2.1" }))
+    store.close()
+    writeFileSync(storePath(p), "some text ".repeat(500), { mode: 0o600 })
+    const warn = vi.fn<(text: string) => void>()
+    openStore(p, warn).orThrow().close()
+    expect(warn.mock.calls.flat().join()).toContain("history.db is thrown away")
+    expect(rows(p)).toHaveLength(2)
+  })
+  it("are left as they are when a newer version wrote them, and the machine goes on without", () => {
+    const { p, store } = world()
+    store.close()
+    withDb(factsPath(p), (db) => db.exec("PRAGMA user_version = 2"))
+    const before = readFileSync(factsPath(p))
+    const warn = vi.fn<(text: string) => void>()
+    const keeper = openInventory(p, warn)
+    keeper.runs("1.0.0", 1)
+    keeper.close()
+    const why = "inventory.db can't be used: a newer version wrote it"
+    expect(warn.mock.calls).toEqual([[`no inventory is kept until the next start: ${why}`]])
+    expect(keeper.state().off.orNull()).toBe(why)
+    expect(readFileSync(factsPath(p)).equals(before)).toBe(true)
+  })
+})
+
+const TRIAL = { version: PROGRAM_VERSION, id: ID, startedAt: 1, crashes: 0 }
+const pointAt = (p: Places, trial: object | null): void => {
+  const plain = { updateVersion: 1, current: PROGRAM_VERSION, previous: null, pending: null, last: null }
+  mkdirSync(p.state, { recursive: true, mode: 0o700 })
+  put(pointerPath(p), JSON.stringify({ ...plain, trial }))
+}
+const statusIn = (p: Places) => JSON.parse(readFileSync(statusPath(p), "utf8")) as NodeStatus
+const node = async (launcher = None<number>(), local = `{"localVersion":1,"tools":false}`) => {
+  const hub = await fakeHub()
+  const p = joined(places(), hub.url)
+  writePolicy(p)
+  put(localPath(p), local)
+  const read = (host: string) => Promise.resolve(reading(host))
+  const open = (limits: Partial<Limits> = { toolsMs: 0 }) =>
+    openNode({ places: p, read, launcher, limits: { tellMs: 0, ...limits } })
+  return { hub, p, open }
+}
+/** Only the tools of this folder are on the PATH. */
+const toolFolder = () => {
+  const dir = tempHome()
+  vi.stubEnv("PATH", dir)
+  return dir
+}
+const git = (p: Places) =>
+  rows(p)
+    .filter(([, name]) => name === "git")
+    .map(([, , v]) => v)
+describe("a node that keeps what the machine has", () => {
+  afterEach(() => void vi.unstubAllEnvs())
+  it("makes no file while its version is on trial, and starts once that has proven itself", async () => {
+    const w = await node(Option(1))
+    pointAt(w.p, TRIAL)
+    const n = w.open({ firstLookMs: 0 })
+    await n.sync()
+    await n.sync()
+    expect([existsSync(w.p.data), "inventory" in statusIn(w.p)]).toEqual([false, false])
+    // Nor does it touch one that an earlier version left.
+    const left = world(w.p)
+    left.keeper.runs("0.0.1", 1)
+    left.store.close()
+    const before = readFileSync(factsPath(w.p))
+    await n.sync()
+    expect(readdirSync(w.p.data)).toEqual(["inventory.db"])
+    expect(readFileSync(factsPath(w.p)).equals(before)).toBe(true)
+    pointAt(w.p, null)
+    await n.sync()
+    await n.close()
+    expect(rows(w.p).slice(0, 2)).toEqual([
+      [1, "fleet-node", "0.0.1"],
+      [expect.any(Number), "fleet-node", PROGRAM_VERSION],
+    ])
+  })
+  it("asks no tool while its version is on trial, however long the hub is away", async () => {
+    const dir = toolFolder()
+    program(join(dir, "git"), `echo x >>'${dir}/ran'; echo git version 2.1`)
+    const w = await node(Option(1), `{"localVersion":1}`)
+    w.hub.answer = (_, res) => res.writeHead(500).end()
+    pointAt(w.p, TRIAL)
+    const n = w.open({ firstLookMs: 0 })
+    await n.sync()
+    await n.sync()
+    await wait(300)
+    expect([existsSync(join(dir, "ran")), existsSync(w.p.data)]).toEqual([false, false])
+    pointAt(w.p, null)
+    await n.sync()
+    await vi.waitFor(() => expect(git(w.p)).toEqual(["2.1"]))
+    await n.close()
+  })
+  it("keeps nothing, and says why, when local.json is no good", async () => {
+    const w = await node(None(), "{")
+    const n = w.open()
+    await n.sync()
+    await n.close()
+    expect(existsSync(w.p.data)).toBe(false)
+    expect(statusIn(w.p).inventory).toEqual({ kept: 0, changedAt: null, off: "local.json is no good" })
+  })
+  it("looks at itself a minute after its start when no hub answers, then every 6 hours, and tells it later", async () => {
+    const dir = toolFolder()
+    program(join(dir, "git"), `echo x >>'${dir}/ran'; echo git version 2.1`)
+    const ran = () => textOf(join(dir, "ran")).length / 2
+    const w = await node(None(), `{"localVersion":1}`)
+    w.hub.answer = (_, res) => res.writeHead(500).end()
+    const clock = vi.spyOn(performance, "now").mockReturnValue(1000)
+    try {
+      const n = w.open({})
+      const at = async (ms: number, times: number) => {
+        clock.mockReturnValue(1000 + ms)
+        await n.sync()
+        if (times > 0) await vi.waitFor(() => expect(git(w.p)).toEqual(["2.1"]))
+        // Time enough for a look that should not have begun.
+        await wait(150)
+        expect(ran()).toBe(times)
+      }
+      await at(0, 0)
+      await at(59_999, 0)
+      await at(60_000, 1)
+      await at(60_000 + 6 * HOUR - 1, 1)
+      await at(60_000 + 6 * HOUR, 2)
+      expect([w.hub.histories, statusIn(w.p).why]).toEqual([[], expect.any(String)])
+      w.hub.answer = null
+      await vi.waitFor(async () => {
+        await n.sync()
+        expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true)
+      })
+      expect(ran()).toBe(2)
+      await n.close()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+  it("writes a tool that comes, changes and goes, and tells the hub only what it did before", async () => {
+    const dir = toolFolder()
+    const w = await node(None(), `{"localVersion":1}`)
+    const n = w.open()
+    const until = (is: ReadonlyArray<string>) =>
+      vi.waitFor(async () => {
+        await n.sync()
+        expect(git(w.p)).toEqual(is)
+      }, 10_000)
+    program(join(dir, "git"), "echo git version 2.1")
+    await until(["2.1"])
+    program(join(dir, "git"), "echo git version 2.2")
+    await until(["2.1", "2.2"])
+    rmSync(join(dir, "git"))
+    await until(["2.1", "2.2", "gone"])
+    expect((await call(w.p, "inventory")).out).not.toContain("git")
+    await n.close()
+    for (const r of w.hub.histories) {
+      expect(Object.keys(r).toSorted()).toEqual(["epoch", "heal", "historyVersion", "inventory", "samples"])
+      if (r.inventory !== null) expect(Object.keys(r.inventory as object)).toEqual(["at", "osRelease", "tools"])
+    }
+    expect(Object.keys(w.hub.seen[0]!.body).toSorted()).toEqual(["node", "reading", "results", "syncVersion"])
+  })
+  it("writes the release and its own version, and no tool, with the tools turned off", async () => {
+    program(join(toolFolder(), "git"), "echo 1.0")
+    const w = await node()
+    const n = w.open()
+    await vi.waitFor(async () => {
+      await n.sync()
+      expect(rows(w.p).map(([, name]) => name)).toEqual(["fleet-node", "release"])
+    })
+    await n.close()
+  })
+  it("syncs, takes orders and keeps samples when the inventory can't be kept", async () => {
+    const w = await node()
+    mkdirSync(factsPath(w.p), { recursive: true, mode: 0o700 })
+    const order = refresh()
+    w.hub.orders.push(order)
+    const n = w.open()
+    await n.sync()
+    await n.sync()
+    expect(w.hub.results.map((r) => [r.id, r.state])).toEqual([[order.id, "done"]])
+    expect(statusIn(w.p)).toMatchObject({ why: null, history: { off: null }, inventory: { kept: 0 } })
+    expect((await call(w.p, "status")).out).toContain("inventory off: inventory.db can't be used: it is not a file")
+    await n.close()
+    expect(withDb(storePath(w.p), (db) => db.prepare("SELECT count(*) AS n FROM sample").get()?.n)).toBe(1)
+  })
+  it.each([
+    ["inventory", "history.db", "history"],
+    ["history", "inventory.db", "inventory"],
+  ] as const)("turns off only its %s when the owner says so", async (off, made, on) => {
+    const w = await node(None(), `{"localVersion":1,"tools":false,"${off}":false}`)
+    const n = w.open()
+    await n.sync()
+    await n.close()
+    expect(readdirSync(w.p.data)).toEqual([made])
+    const status = statusIn(w.p)
+    expect([status[off]?.off, status[on]?.off]).toEqual(["local.json turns it off", null])
+    expect((await call(w.p, "status")).out).toMatch(new RegExp(`^${off} +off: local.json turns it off$`, "m"))
+  })
+  it("says in `status` how many are kept and when the last was", async () => {
+    const w = await node()
+    expect((await call(w.p, "status")).out).not.toContain("inventory")
+    const n = w.open({ toolsMs: DAY })
+    await n.sync()
+    await n.close()
+    expect((await call(w.p, "status")).out).toMatch(
+      /^inventory changes kept on this machine: 1, the last \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/m,
+    )
+  })
+})
+
+describe("fleet-node inventory", () => {
+  /** A tool that changed, one that went away and one with no version, with the store still open as in a node that runs. */
+  const running = () => {
+    const w = world()
+    const now = Date.now()
+    w.keeper.runs("1.0.0", T)
+    w.keeper.saw(look(T, { git: "2.1", uv: null, bun: "1.0" }))
+    w.keeper.saw(look(now - 3 * DAY, { git: "2.2", uv: null }))
+    w.keeper.saw(look(now - DAY, { git: "2.2", uv: null }))
+    return { ...w, now }
+  }
+  const T_TEXT = "2026-01-02T03:04:05Z"
+  const iso = (at: number) => new Date(at).toISOString().replace(/\.\d+Z/, "Z")
+  it("tells what is here and since when, while a node holds the file", async () => {
+    const { p, store, now } = running()
+    const { code, out, err } = await call(p, "inventory")
+    expect([code, err]).toEqual([0, ""])
+    expect(out.split("\n")).toEqual([
+      `os       release     6.1              since ${T_TEXT}`,
+      `program  fleet-node  1.0.0            since ${T_TEXT}`,
+      `tool     git         2.2              since ${iso(now - 3 * DAY)}`,
+      `tool     uv          gave no version  since ${T_TEXT}`,
+    ])
+    expect(JSON.parse((await call(p, "inventory", "--json")).out)).toEqual({
+      inventoryVersion: 1,
+      here: [
+        { kind: "os", name: "release", value: "6.1", since: T },
+        { kind: "program", name: "fleet-node", value: "1.0.0", since: T },
+        { kind: "tool", name: "git", value: "2.2", since: now - 3 * DAY },
+        { kind: "tool", name: "uv", value: null, since: T },
+      ],
+    })
+    // The node goes on writing.
+    store.add([]).orThrow()
+    store.close()
+  })
+  it("tells the changes, the newest first, and only those of so many days", async () => {
+    const { p, store, now } = running()
+    const { code, out } = await call(p, "inventory", "--changes")
+    expect(code).toBe(0)
+    const lines = out.split("\n")
+    expect(lines).toHaveLength(7)
+    expect(lines.slice(0, 2)).toEqual([
+      `${iso(now - DAY)}  tool     bun         went away`,
+      `${iso(now - 3 * DAY)}  tool     git         2.2`,
+    ])
+    expect(lines.at(-1)).toBe(`${T_TEXT}  program  fleet-node  1.0.0`)
+    const since = async (days: string) =>
+      (JSON.parse((await call(p, "inventory", "--changes", "--since", days, "--json")).out) as { changes: unknown })
+        .changes
+    const gone = { at: now - DAY, kind: "tool", name: "bun", value: null, there: false }
+    expect(await since("2")).toEqual([gone])
+    expect(await since("4")).toEqual([
+      gone,
+      { at: now - 3 * DAY, kind: "tool", name: "git", value: "2.2", there: true },
+    ])
+    store.close()
+    const none = places()
+    const w = world(none)
+    w.keeper.runs("1.0.0", T)
+    w.store.close()
+    expect(await call(none, "inventory", "--changes", "--since", "1")).toMatchObject({ code: 0, out: "no changes" })
+  })
+  it("reads the file of a node that was stopped, and leaves nothing beside it", async () => {
+    const { p, store } = running()
+    store.close()
+    const before = readFileSync(factsPath(p))
+    expect((await call(p, "inventory")).out).toContain("git")
+    expect(readdirSync(p.data)).toEqual(["inventory.db"])
+    expect(readFileSync(factsPath(p)).equals(before)).toBe(true)
+  })
+  it("gives 1 and says why when there is nothing to read, and makes nothing", async () => {
+    const p = places()
+    expect(await call(p, "inventory")).toMatchObject({
+      ...{ code: 1, out: "" },
+      err: expect.stringContaining("inventory.db can't be read: it is not there"),
+    })
+    expect(existsSync(p.data)).toBe(false)
+    const old = places()
+    mkdirSync(old.data, { recursive: true, mode: 0o700 })
+    put(factsPath(old), "")
+    expect(await call(old, "inventory")).toMatchObject({
+      ...{ code: 1, err: expect.stringContaining("there is nothing in it yet") },
+    })
+    withDb(factsPath(old), (db) => db.exec("PRAGMA user_version = 2"))
+    expect(await call(old, "inventory", "--json")).toMatchObject({
+      ...{ code: 1, out: "" },
+      err: expect.stringContaining("a newer version wrote it"),
+    })
+    writeFileSync(factsPath(old), "some text ".repeat(500))
+    expect(await call(old, "inventory")).toMatchObject({ code: 1, err: expect.stringContaining("SQLite error 26") })
+    expect(readFileSync(factsPath(old), "utf8")).toContain("some text")
+  })
+  it.each([
+    ["days without the changes", ["inventory", "--since", "3"]],
+    ["no number of days", ["inventory", "--changes", "--since", "soon"]],
+    ["no days at all", ["inventory", "--changes", "--since", "0"]],
+    ["a word too many", ["inventory", "git"]],
+    ["its flags with another command", ["status", "--json"]],
+    ["the changes of another command", ["status", "--changes"]],
+  ])("gives 2 for %s", async (_, argv) => {
+    const { p, store } = running()
+    store.close()
+    expect(await call(p, ...argv)).toMatchObject({ code: 2, out: "" })
+  })
+})

@@ -1,5 +1,12 @@
 # Changelog
 
+## Not released yet
+
+- Added: the node keeps each change of what its machine has, with its date: the release of the system, 16 tools with their versions, and its own version. It is in the new `~/.local/share/fleet-node/inventory.db`, and the hub is told no more than before. `"inventory": false` in `local.json` turns it off.
+- Added: `fleet-node inventory` tells what is here and since when, with no hub. `--changes` gives the changes, `--since <days>` only the last ones, and `--json` gives either as JSON.
+- Added: `fleet-node status` tells how many changes are kept, and when the last was.
+- Changed: the node looks at its tools also when the hub is away: a minute after it starts, and then every 6 hours. Before, it waited for a good request.
+
 ## 0.2.0, 2026-12-27
 
 **After the update the node does three things by itself that 0.1.0 did not.** It keeps a history of how busy the machine is, tells the hub that history, and tells the hub the release of the system and which tools are there. `docs/node.md` in the repository says how to turn the history and the tools off. There is no switch for the release of the system.

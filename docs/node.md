@@ -17,12 +17,13 @@ The hub makes a token for this one machine: 64 hex digits, good once. Then, on t
 fleet-node join https://hub.example <token> --host box-a
 fleet-node run      # until ctrl-c
 fleet-node status   # what it may do, and how its last request went
+fleet-node inventory   # what this machine has, and since when
 ```
 
 - **`--host` is the name that the hub made the token for.** Left out, it is the machine's own name, in small letters.
 - **The address starts with `https://`.** Only a hub on this same machine may use `http://`.
 - **To join again,** use a new token. The policy that is there stays as it is, and a node that runs needs no restart.
-- **Exit code:** 0 when it went well, 1 when this machine has not joined or could not, 2 for a wrong command.
+- **Exit code:** 0 when it went well, 1 when this machine has not joined or could not, 2 for a wrong command. `inventory` gives 1 when there is nothing to read.
 - **The token is on the command line,** so it can stay in your shell's history. By then it has been used.
 
 ## What it tells the hub
@@ -119,11 +120,14 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 
 **Without this file, 0.2.0 does three things by itself that 0.1.0 did not.** It keeps a history of how busy this machine is, on this machine. It tells the hub that history. And it tells the hub the release of the system, and which of 16 tools are here with their versions. It mends nothing until you write a rule.
 
+**Later versions also keep an inventory,** on this machine only. See below.
+
 | To turn off                                 | Write                                                     |
 | ------------------------------------------- | --------------------------------------------------------- |
 | The history, both keeping it and telling it | `{ "localVersion": 1, "history": false }`                 |
 | Asking for the tools, and telling them      | `{ "localVersion": 1, "tools": false }`                   |
 | Both                                        | `{ "localVersion": 1, "history": false, "tools": false }` |
+| Keeping the inventory on this machine       | `{ "localVersion": 1, "inventory": false }`               |
 
 Then start the node again. The release of the system is still told, because there is no switch for it. The load that the hub was told before stays there, and `history.db` stays on this machine until you delete it.
 
@@ -133,10 +137,34 @@ Then start the node again. The release of the system is still told, because ther
 - **Asking a tool for its version can make that tool write in the home of the node's user.** `rustc` under rustup does, for one. `"tools": false` turns the asking off.
 - **A tool counts only when that ends with exit code 0.** So one that isn't on the `PATH` of the service is not told, and a folder that pins another version may use another than the one that is told.
 - **The hub is told the release of the system as well,** also with `"tools": false`.
+- **`inventory`** is on too when it is left out. It is only about what is kept here: the hub is still told what `tools` says. 0.2.0 doesn't know this key. It passes over it, and its `status` names it.
 - **`heal`** is the list of rules by which the machine mends itself. See below.
 - **A key that isn't known is passed over,** and `fleet-node status` names it. A file that isn't right turns all of this off, and `status` says why.
 - **No fault in it stops a sync, an order or an update.** A hub that doesn't know the history is asked again in an hour, and after any other fault the node waits a minute. A `history.db` that is broken is thrown away and made again. When it can't be used, no history is kept until the node starts again, and `status` says why.
 - **A version of `fleet-node` that is still on trial keeps no history.** It starts once the version has proven itself.
+
+### What this machine has, and since when
+
+The node keeps a dated inventory of its own machine in `inventory.db`. You can read it on the machine, with no hub:
+
+```bash
+fleet-node inventory                        # what is here now, each with its value and since when
+fleet-node inventory --changes              # each change, the newest first
+fleet-node inventory --changes --since 30   # only those of the last 30 days
+```
+
+With `--json`, each gives the same as JSON, with its times in milliseconds. The command writes nothing, and works while the node runs.
+
+- **What is kept:** the release of the system, each tool of the list above with its version, and the version of `fleet-node`.
+- **A row is written only when something changed.** The first look writes all that it found. So the first date of a thing says when the node first saw it, and not when it was installed.
+- **It needs no hub.** When no request was good in the first minute, the node looks all the same, and then every 6 hours. The hub is told at the next good request. The node notes its own version when it starts.
+- **A tool went away when two looks in a row didn't find it.** One look can miss a tool, such as on a busy machine. The count starts anew with the node.
+- **With `"tools": false`** nothing is written about tools, also not that one went away. Those that were seen before stay in the list as they were.
+- **At most 10,000 changes are kept.** The oldest go first, but never the newest of a thing.
+- **The hub is not told of the changes.** It is told what is there now, as before.
+- **A change that can't be written is tried again after the next look,** and `status` says why. The count that `status` gives can be one request behind.
+- **It is apart from the history.** A fault in one of the two files costs nothing of the other. An `inventory.db` that is broken or over 64 MB is thrown away and made again, and the changes in it are lost.
+- **A version on trial keeps no inventory,** as with the history. An older version leaves the file alone, so after a step back a later one goes on with it.
 
 ### Rules by which it mends itself
 
@@ -291,6 +319,7 @@ It needs the launcher, so first [keep it running](#keep-it-running). What a pers
 | `~/.config/fleet-node/policy.json`         | What a hub may ask                                                                                    |
 | `~/.config/fleet-node/local.json`          | What this machine does of its own accord                                                              |
 | `~/.local/share/fleet-node/history.db`     | How busy this machine was. SQLite puts two more files beside it. Stop the node before you delete them |
+| `~/.local/share/fleet-node/inventory.db`   | What this machine has, and when that changed. SQLite does the same here                               |
 | `~/.local/state/fleet-node/audit.jsonl`    | Each order that was taken or refused, each fix of a rule, and what came of it                         |
 | `~/.local/state/fleet-node/claims/`        | One small file for each order of the last 48 hours, so only one node runs it                          |
 | `~/.local/state/fleet-node/outbox.json`    | Results that the hub does not have yet                                                                |
@@ -306,7 +335,7 @@ It needs the launcher, so first [keep it running](#keep-it-running). What a pers
 - **Nobody else may be able to change these folders.** `~/.config/fleet-node`, `~/.local/state/fleet-node` and its `claims/`, and
   `~/.local/lib/fleet-node` and its `versions/` must be real folders and not links, be yours, and be closed to writes by others. If not, `run` and `join` stop before they read, write or
   send anything, and say what to do. A running node doesn't check again until it is started again. `~/.local/share/fleet-node` is held to
-  the same, but a fault there only turns the history off.
+  the same, but a fault there only turns the history and the inventory off.
 - **The folders above them are not checked,** such as your home folder. Whoever can change those can swap these.
 - **With no audit line, nothing runs.** When the log can't be written, or has a line in the middle that can't be read, the node takes
   no orders until it is started again. It still sends its readings. `fleet-node status` says why.

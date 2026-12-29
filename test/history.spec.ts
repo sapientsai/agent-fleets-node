@@ -243,7 +243,7 @@ describe("a node that keeps a history", () => {
     await n.sync()
     await n.sync()
     expect(w.hub.results.map((r) => [r.id, r.state])).toEqual([[order.id, "done"]])
-    expect(existsSync(w.p.data)).toBe(false)
+    expect(existsSync(storePath(w.p))).toBe(false)
     expect(w.statusIs().history?.off).toContain(why)
     expect((await call(w.p, "status")).out).toContain(`history   off: ${why}`)
   })

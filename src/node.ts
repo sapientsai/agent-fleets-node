@@ -34,6 +34,7 @@ import { type Healing, type HealStatus, openHealing, rulesIn } from "./heal"
 import type { Verb } from "./helper"
 import { type History, noHistory, openHistory, WRITE_EVERY_MS } from "./history"
 import { ask, LIMIT_MS } from "./hub"
+import { type Keeper, noInventory, openInventory } from "./inventory"
 import { type Ended, runJob } from "./job"
 import { loadLocal, type Local } from "./local"
 import { log } from "./log"
@@ -66,11 +67,13 @@ export type Limits = {
   readonly historyMs: number
   /** How often it is looked at which tools the machine has. */
   readonly toolsMs: number
+  /** When it is first looked at with no word from the hub. */
+  readonly firstLookMs: number
 } & TellingLimits
 const LIMITS: Limits = {
   ...{ updateMs: OS_UPDATE_MOST_MS, commandMs: RUN_COMMAND_MOST_MS, graceMs: 30_000 },
   ...{ rebootMs: 30_000, quietMs: 5 * 60_000, fetchMs: FETCH_MS, stagedMs: 10_000 },
-  ...{ historyMs: WRITE_EVERY_MS, toolsMs: 6 * 60 * 60_000 },
+  ...{ historyMs: WRITE_EVERY_MS, toolsMs: 6 * 60 * 60_000, firstLookMs: 60_000 },
   ...TELLING_LIMITS,
 }
 
@@ -88,6 +91,8 @@ export type NodeStatus = Wire<{
   readonly ordersOff: string | null
   /** The samples that are kept, why none are added, and why the hub hasn't got them. Not there on trial, or from 0.1.0. */
   readonly heal?: HealNow
+  /** The changes that are kept of what the machine has, when the last was, and why one is not kept. Not there in the same cases. */
+  readonly inventory?: { readonly kept: number; readonly changedAt: number | null; readonly off: string | null }
   readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
 }>
 export const statusPath = (places: Places): string => join(places.state, "status.json")
@@ -212,6 +217,7 @@ export const openNode = ({
   const pointerNow = (): Option<Pointer> => loadPointer(places).toOption()
   /** None while this version may still be taken back: until then it does only what 0.1.0 does. */
   const history = Ref(None<History>())
+  const inventory = Ref(None<Keeper>())
   const local = Ref(None<Local>())
   const telling = openTelling(limits, (text) => log.warn(text))
   /** Ends a tool that is asked for its version just then. */
@@ -275,9 +281,10 @@ export const openNode = ({
     const isOn = local.get().exists((l) => l.tools)
     const look = takeInventory(now(), isOn, mayLook, noMoreTools.signal).then(
       (found) => {
-        found.forEach((inventory) => {
+        found.forEach((has) => {
           nextTools.set(performance.now() + limits.toolsMs)
-          telling.has(inventory)
+          telling.has(has)
+          withInventory((i) => i.saw(has))
         })
         lookingAtTools.set(None())
       },
@@ -297,6 +304,23 @@ export const openNode = ({
   /** Caught here, whatever comes of it: a history is never worth a sync, an order or a stop. A fault turns it off. */
   const withHistory = (use: (h: History) => void): void =>
     history.get().forEach((h) => Try(() => use(h)).fold(broke, () => undefined))
+  /** Apart from the history, so that a fault in one of them costs nothing of the other. */
+  const withInventory = (use: (i: Keeper) => void): void =>
+    inventory.get().forEach((i) =>
+      Try(() => use(i)).fold(
+        (e) => {
+          const why = `it broke (${because(e).message})`
+          inventory.set(Option(noInventory(why)))
+          log.warn(`no inventory is kept until the next start: ${why}`)
+        },
+        () => undefined,
+      ),
+    )
+  const beganAt = performance.now()
+  /** What the machine has is true without a hub too, so a hub that is away delays the look and doesn't keep it off. */
+  const lookAnyway = (): void => {
+    if (history.get().isSome() && performance.now() - beganAt >= limits.firstLookMs) lookAtTools()
+  }
   /** After a good sync. Nothing waits for it. */
   const tellMore = (config: NodeConfig): void =>
     withHistory((h) => {
@@ -332,9 +356,16 @@ export const openNode = ({
           : noHistory("local.json turns it off"),
     )
   }
+  const startInventory = (): Keeper =>
+    local.get().fold(
+      () => noInventory("local.json is no good"),
+      (l) => (l.inventory ? openInventory(places, (text) => log.warn(text)) : noInventory("local.json turns it off")),
+    )
   const goFurther = (): void => {
     if (history.get().isSome() || isOnTrial()) return
     Try(() => history.set(Option(startHistory()))).fold(broke, () => undefined)
+    inventory.set(Option(Try(startInventory).getOrElse(() => noInventory("it could not be started"))))
+    withInventory((i) => i.runs(PROGRAM_VERSION, now()))
     healing.set(
       Option(
         Try(startHealing).fold<Either<Error, Healing>>(
@@ -699,6 +730,13 @@ export const openNode = ({
           () => ({}),
           ({ kept, off }) => ({ history: { kept, off: off.orNull(), notTold: telling.fault().orNull() } }),
         ),
+      ...inventory
+        .get()
+        .flatMap((i) => Try(() => i.state()).toOption())
+        .fold(
+          () => ({}),
+          ({ kept, changedAt, off }) => ({ inventory: { kept, changedAt: changedAt.orNull(), off: off.orNull() } }),
+        ),
       ...healNow().fold(
         () => ({}),
         (heal) => ({ heal }),
@@ -740,6 +778,7 @@ export const openNode = ({
   /** With or without a hub, and after the orders that the hub sent. */
   const sync = async (): Promise<void> => {
     await syncOnce()
+    lookAnyway()
     withHealing((h) => h.next())
   }
   const syncOnce = async (): Promise<void> => {
@@ -765,6 +804,7 @@ export const openNode = ({
     isStopping.set(true)
     noMoreTools.abort()
     withHistory((h) => h.close())
+    withInventory((i) => i.close())
     ownUpdate.get().forEach((letGo) => letGo())
     await running.get().foldAsync(
       () => undefined,
