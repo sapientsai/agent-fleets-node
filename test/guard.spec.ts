@@ -45,6 +45,8 @@ vi.mock("../src/inventory", async (load) => {
       sawClones: () => call("sawClones", undefined),
       sawSetup: () => call("sawSetup", undefined),
       forgetSetup: () => call("forgetSetup", undefined),
+      sawSessions: () => call("sawSessions", undefined),
+      forgetSessions: () => call("forgetSessions", undefined),
       runs: () => call("runs", undefined),
       toTell: () => call("toTell", None()),
       state: () =>
@@ -56,6 +58,8 @@ vi.mock("../src/inventory", async (load) => {
           clonesFault: None<string>(),
           setup: 0,
           setupFault: None<string>(),
+          sessions: 0,
+          sessionsFault: None<string>(),
           off: None<string>(),
           notTold: None<string>(),
         }),
@@ -69,7 +73,17 @@ beforeEach(() => {
   bad.asked.splice(0)
 })
 
-const OF_INVENTORY = ["openInventory", "saw", "sawClones", "sawSetup", "runs", "toTell", "stateOfIt", "closeIt"]
+const OF_INVENTORY = [
+  "openInventory",
+  "saw",
+  "sawClones",
+  "sawSetup",
+  "sawSessions",
+  "runs",
+  "toTell",
+  "stateOfIt",
+  "closeIt",
+]
 describe("a history or an inventory that throws", () => {
   it.each(["open", "take", "state", "close", "epoch", "after", ...OF_INVENTORY])(
     "in `%s` costs no sync, no order and no stop",

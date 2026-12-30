@@ -15,6 +15,8 @@ export type Local = {
   readonly inventory: boolean
   /** Whether it is looked at what the agent programs are set up with. */
   readonly agentSetup: boolean
+  /** Whether their sessions are counted. */
+  readonly agentSessions: boolean
   /** Folders in which tools are looked for as well. Only those that are right. */
   readonly toolDirs: ReadonlyArray<string>
   /** What is wrong with the others, each by its place. They turn nothing else off. */
@@ -32,6 +34,7 @@ const NO_FILE: Local = {
   tools: true,
   inventory: true,
   agentSetup: true,
+  agentSessions: true,
   toolDirs: [],
   toolDirFaults: [],
   repoDirs: [],
@@ -39,7 +42,17 @@ const NO_FILE: Local = {
   heal: [],
   unknown: [],
 }
-const KEYS = ["localVersion", "history", "tools", "inventory", "agentSetup", "toolDirs", "repoDirs", "heal"]
+const KEYS = [
+  "localVersion",
+  "history",
+  "tools",
+  "inventory",
+  "agentSetup",
+  "agentSessions",
+  "toolDirs",
+  "repoDirs",
+  "heal",
+]
 const MOST_DIRS = 8
 const PLAIN = /^[A-Za-z][A-Za-z0-9-]{0,62}$/
 
@@ -70,6 +83,7 @@ export const localIn = (v: unknown): Either<Error, Local> => {
     tools = true,
     inventory = true,
     agentSetup = true,
+    agentSessions = true,
     toolDirs = [],
     repoDirs = [],
     heal = [],
@@ -77,13 +91,14 @@ export const localIn = (v: unknown): Either<Error, Local> => {
   if (typeof history !== "boolean" || typeof tools !== "boolean" || typeof inventory !== "boolean")
     return Left(new Error("history, tools and inventory must be true or false"))
   if (typeof agentSetup !== "boolean") return Left(new Error("agentSetup must be true or false"))
+  if (typeof agentSessions !== "boolean") return Left(new Error("agentSessions must be true or false"))
   if (!Array.isArray(heal)) return Left(new Error("heal must be a list"))
   const unknown = Object.keys(v)
     .filter((k) => !KEYS.includes(k))
     // One that is no plain name could move a cursor, so it is not told.
     .map((k) => (PLAIN.test(k) ? k : "one that is no plain name"))
   return Right({
-    ...{ history, tools, inventory, agentSetup, heal, unknown },
+    ...{ history, tools, inventory, agentSetup, agentSessions, heal, unknown },
     ...toolDirsIn(toolDirs),
     ...repoDirsIn(repoDirs),
   })

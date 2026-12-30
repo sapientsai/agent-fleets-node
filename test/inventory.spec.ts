@@ -496,6 +496,7 @@ describe("a node that keeps what the machine has", () => {
       here: 0,
       clones: { here: 0, why: null },
       agentSetup: { here: 0, why: null },
+      agentSessions: { here: 0, why: null },
       off: "local.json is no good",
       notTold: null,
     })

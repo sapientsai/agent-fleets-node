@@ -136,6 +136,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 | Both                                                   | `{ "localVersion": 1, "history": false, "tools": false }` |
 | The inventory, both keeping it and telling its changes | `{ "localVersion": 1, "inventory": false }`               |
 | Looking at what the agent programs are set up with     | `{ "localVersion": 1, "agentSetup": false }`              |
+| Counting the sessions of the agent programs            | `{ "localVersion": 1, "agentSessions": false }`           |
 
 Then start the node again. The release of the system is still told, because there is no switch for it. The load that the hub was told before stays there, and `history.db` stays on this machine until you delete it.
 
@@ -150,6 +151,7 @@ Then start the node again. The release of the system is still told, because ther
 - **`toolDirs`** names at most 8 more folders to look for tools in, each by its full path. `~` is not one. One that isn't right is passed over, and `fleet-node status` names it. See below.
 - **`repoDirs`** names at most 8 folders to look for git clones in, each by its full path. Without it, none is looked for. See below.
 - **`agentSetup`** is on when it is left out. The node then keeps which rule files, skills, commands, plugins and tool servers the agent programs `claude` and `codex` have, by name and hash and on this machine only. See below.
+- **`agentSessions`** is on when it is left out. The node then keeps how many sessions each agent program has, in which projects, and when the last one was active. It opens no session, and all of it stays on this machine. See below.
 - **`heal`** is the list of rules by which the machine mends itself. See below.
 - **A key that isn't known is passed over,** and `fleet-node status` names it. A file that isn't right turns all of this off, and `status` says why.
 - **No fault in it stops a sync, an order or an update.** A hub that doesn't know the history is asked again in an hour, and after any other fault the node waits a minute. A `history.db` that is broken is thrown away and made again. When it can't be used, no history is kept until the node starts again, and `status` says why.
@@ -232,24 +234,42 @@ The node keeps which rule files, skills, commands, subagents, plugins and tool s
 
 **Only names and hashes are kept, and none of it ever leaves this machine.** What is in these files is read to work out the hash, and to find the names. It is not kept, and no message repeats it.
 
-| Kind             | For `claude`                                                                             | For `codex`                                         | Its value   |
-| ---------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------- | ----------- |
-| `agent-rule`     | `.claude/CLAUDE.md`, and each `*.md` in `.claude/rules`                                  | `.codex/AGENTS.md`                                  | the hash    |
-| `agent-skill`    | each folder in `.claude/skills` with a `SKILL.md`                                        | the same in `.codex/skills`                         | that file's |
-| `agent-command`  | each `*.md` in `.claude/commands`                                                        | each `*.md` in `.codex/prompts`                     | the hash    |
-| `agent-subagent` | each `*.md` in `.claude/agents`                                                          |                                                     | the hash    |
-| `agent-plugin`   | each plugin in `.claude/plugins/installed_plugins.json`                                  |                                                     | its version |
-| `agent-server`   | each of `mcpServers` in `.claude.json`, at the top of it, and in `.claude/settings.json` | each `[mcp_servers.<name>]` in `.codex/config.toml` | none        |
+| Kind             | For `claude`                                                                             | For `codex`                                          | Its value   |
+| ---------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------- | ----------- |
+| `agent-rule`     | `.claude/CLAUDE.md`, and each `*.md` in `.claude/rules` and the folders in it            | `.codex/AGENTS.md`, and `.codex/AGENTS.override.md`  | the hash    |
+| `agent-skill`    | each folder in `.claude/skills` with a `SKILL.md`                                        | the same in `.agents/skills`, and in `.codex/skills` | that file's |
+| `agent-command`  | each `*.md` in `.claude/commands`                                                        | each `*.md` in `.codex/prompts`                      | the hash    |
+| `agent-subagent` | each `*.md` in `.claude/agents` and the folders in it                                    |                                                      | the hash    |
+| `agent-plugin`   | each plugin in `.claude/plugins/installed_plugins.json`                                  |                                                      | its version |
+| `agent-server`   | each of `mcpServers` in `.claude.json`, at the top of it, and in `.claude/settings.json` | each `[mcp_servers.<name>]` in `.codex/config.toml`  | none        |
 
-- **The name** begins with the program, such as `claude/CLAUDE.md`, `claude/rules/style.md`, or `codex/plan` for a skill. A command and a subagent have the name of their file without `.md`.
+- **The name** begins with the program, such as `claude/CLAUDE.md`, `claude/rules/style.md`, or `codex/plan` for a skill. A command and a subagent have the name of their file without `.md`. One in a folder of `rules` or `agents` has that in its name, such as `claude/rules/web/style.md`. The node goes 4 folders down.
+- **`AGENTS.override.md`** makes `codex` pass over `AGENTS.md`. Both are kept, and `AGENTS.md` then has `overridden` in `detail`.
+- **`.agents/skills` is the one folder that is read outside `.claude` and `.codex`,** because `codex` has its user's skills there. When both folders have a skill of one name, the one in `.agents/skills` counts.
 - **The hash** is the first 16 digits of the SHA-256 of the file. So you can see that two machines have the same file, and when it changed, but not what is in it. A file over 1 MB has none. Of a skill only `SKILL.md` counts, and not its other files.
 - **Of a tool server only its name is kept, and whether it is a program or an address.** Its command, arguments, address, variables and headers can hold a secret, so none of them is kept, and no hash of them either.
 - **A plugin** also has `enabled` in `detail` when `settings.json` says whether it is on. That it was turned on or off is not among the changes.
-- **Only in the home of the node's user, and only in these places.** `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are not followed. What a project has is not looked at, nor what a plugin brings. Nor are folders below the ones named here, `AGENTS.override.md`, or the skills in `.agents/skills`.
-- **You must own what is looked at.** A link to a file, a skill or a folder is followed when you own what it leads to. `.claude` and `.codex` themselves can't be links.
+- **Only in the home of the node's user, and only in these places.** `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are not followed. What a project has is not looked at, nor what a plugin brings. Nor are folders below the other ones named here.
+- **You must own what is looked at.** A link to a file, a skill or a folder is followed when you own what it leads to. `.claude`, `.codex` and `.agents` themselves can't be links.
 - **When:** after the look for git clones, a minute after the start and then once an hour. It needs no hub. It doesn't run while a job or a command does, or while the version is on trial.
 - **How much:** at most 500 of a kind for each program, and 5 seconds in all. JSON over 8 MB is not read, nor a `config.toml` over 1 MB.
 - **One that is not there any more is gone at the next look.** When its folder or file could not be read, or a limit was reached, nothing of that kind and program counts as gone. `fleet-node status` then says why, and how many of all these are here.
+
+### How many sessions the agent programs have
+
+The node keeps in which projects `claude` and `codex` have sessions, how many, and when the last one was active. **It is on unless you turn it off** with `{ "localVersion": 1, "agentSessions": false }` in `local.json`. Then start the node again: these go from the list, and the changes of before stay in the file.
+
+**No session is ever opened, and none of this ever leaves this machine.** The file of a session holds a whole conversation. The node only asks the system for the names of folders and files, and for how large each file is and when it last changed.
+
+- **For `claude`** each folder in `.claude/projects` is one thing, such as `claude/-srv-shop`. The program makes that name from the path of the project, and the node keeps it as it is. The files `*.jsonl` right in that folder are counted, and nothing below it, such as the work of subagents.
+- **For `codex`** there is one thing for all projects, `codex/sessions`: the files `rollout-*.jsonl` in `.codex/sessions`, up to 3 folders down. To say which project one belongs to, it would have to be opened.
+- **What is kept:** the kind `agent-sessions`, the number of sessions as its value, and in `detail` when the newest and the oldest file last changed (`lastAt`, `firstAt`) and the size of all of them (`bytes`). A folder with no session is not in the list.
+- **Among the changes** is only that one came or went away. A number or a time that changes is not.
+- **You must own what is counted.** `projects` and `sessions` may be links to a folder of yours. `.claude` and `.codex` can't be, and a link further down is passed over.
+- **When:** after the look at what the agent programs are set up with, once an hour. It needs no hub. It doesn't run while a job or a command does, or while the version is on trial.
+- **How much:** at most 2,000 folders of projects, 50,000 files and 10 seconds. When a limit is reached or a folder can't be read, nothing of that program counts as gone, and `fleet-node status` says why. It also says how many sessions are here in all.
+
+`fleet-node inventory --kind agent-sessions` shows them, the last active first.
 
 ### Rules by which it mends itself
 

@@ -4,8 +4,9 @@ import { type Either, List, Map, None, Option, Ref, Set, Try, Tuple } from "func
 import type { Clone } from "./clone"
 import { type CloneLook, isIn } from "./clones"
 import { type Change, changesIn as goodChangesIn, type Inventory, MOST_CHANGES } from "./contract"
-import { type Fact, type Facts, keyOf, openFacts, REPO, SETUP, type Sight } from "./facts"
+import { type Fact, type Facts, keyOf, openFacts, REPO, SESSIONS, SETUP, type Sight } from "./facts"
 import { because, type Places } from "./files"
+import type { SessionLook } from "./sessions"
 import type { SetupLook } from "./setup"
 import { AGENTS, type Look } from "./tools"
 
@@ -17,7 +18,7 @@ const TOLD_OF_LAST = 100
 const TOLD: ReadonlyArray<string> = ["os", "program"]
 const TOLD_WITH_TOOLS: ReadonlyArray<string> = List(TOLD).add("tool").toArray()
 
-type Source = "tools" | "clones" | "setup"
+type Source = "tools" | "clones" | "setup" | "sessions"
 export type InventoryState = {
   readonly kept: number
   readonly changedAt: Option<number>
@@ -29,6 +30,9 @@ export type InventoryState = {
   /** The same of what the agent programs are set up with. */
   readonly setup: number
   readonly setupFault: Option<string>
+  /** And of their sessions. */
+  readonly sessions: number
+  readonly sessionsFault: Option<string>
   /** Why the last change is not kept, or why none are. */
   readonly off: Option<string>
   /** Why the hub is not told of the changes, when they can't be read. */
@@ -43,6 +47,9 @@ export type Keeper = {
   readonly sawSetup: (look: SetupLook) => void
   /** Takes those out, since nobody looks any more. Their changes stay. */
   readonly forgetSetup: () => void
+  /** The same for their sessions. */
+  readonly sawSessions: (look: SessionLook) => void
+  readonly forgetSessions: () => void
   /** Which version of this program runs. */
   readonly runs: (version: string, at: number) => void
   /** What the hub is to be told of the changes, or None when there is nothing or it can't be read. */
@@ -52,6 +59,7 @@ export type Keeper = {
 }
 export const noInventory = (why: string): Keeper => ({
   ...{ sawSetup: () => undefined, forgetSetup: () => undefined },
+  ...{ sawSessions: () => undefined, forgetSessions: () => undefined },
   ...{ saw: () => undefined, sawClones: () => undefined, runs: () => undefined, close: () => undefined },
   toTell: () => None(),
   state: () => ({
@@ -62,6 +70,8 @@ export const noInventory = (why: string): Keeper => ({
     clonesFault: None(),
     setup: 0,
     setupFault: None(),
+    sessions: 0,
+    sessionsFault: None(),
     off: Option(why),
     notTold: None(),
   }),
@@ -108,6 +118,7 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
   const cloneMisses = Ref(Map<string, number>([]))
   const clonesFault = Ref(None<string>())
   const setupFault = Ref(None<string>())
+  const sessionsFault = Ref(None<string>())
   /** The next one is tried again, since only what differs is written. */
   const failed = (source: Source, why: string): void => {
     const before = faults.get().get(source)
@@ -182,6 +193,13 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
       .filter((n) => whole.some(({ agent, kind }) => n.kind === kind && n.name.startsWith(`${agent}/`)))
       .map((n) => ({ ...n, at, value: null, there: false }))
   }
+  const sessionsGone = ({ at, found, whole }: SessionLook, newest: ReadonlyArray<Fact>): List<Fact> => {
+    const there = Set(found.map((s) => s.name))
+    return List(newest)
+      .filter((n) => n.kind === SESSIONS && n.there && !there.has(n.name))
+      .filter((n) => whole.some((agent) => n.name.startsWith(`${agent}/`)))
+      .map((n) => ({ ...n, at, value: null, there: false }))
+  }
   const cantTell = (why: string): Option<ReadonlyArray<Change>> => {
     if (!notTold.getAndSet(Option(why)).contains(why))
       warn(`the hub is not told of the changes of what this machine has: ${why}`)
@@ -230,12 +248,22 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
       note("setup", List(seen), (newest) => setupGone(look, newest))
     },
     forgetSetup: () => doing("setup", () => store.forget(SETUP)),
+    sawSessions: (look) => {
+      sessionsFault.set(look.why)
+      // How many there are changes too often to be a change that is kept.
+      const seen = look.found.map(({ name, count: many, ...detail }): Sight => ({
+        ...{ at: look.at, kind: SESSIONS, name, value: null, there: true, now: Option(String(many)), detail },
+      }))
+      note("sessions", List(seen), (newest) => sessionsGone(look, newest))
+    },
+    forgetSessions: () => doing("sessions", () => store.forget([SESSIONS])),
     runs: (value, at) => {
       running.set(Option(value))
       note("tools", List([programAt(value, at)]))
     },
     state: () => ({
       ...{ ...count.get(), clonesFault: clonesFault.get(), setupFault: setupFault.get() },
+      sessionsFault: sessionsFault.get(),
       off: faults
         .get()
         .toList()

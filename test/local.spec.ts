@@ -22,6 +22,7 @@ describe("local.json", () => {
         tools: true,
         inventory: true,
         agentSetup: true,
+        agentSessions: true,
         toolDirs: [],
         toolDirFaults: [],
         repoDirs: [],
@@ -34,7 +35,16 @@ describe("local.json", () => {
   })
   it("turns each of them off, and what it leaves out is on", () => {
     expect(loadLocal(written(`{"localVersion":1,"history":false}`)).orThrow()).toMatchObject({
-      ...{ history: false, tools: true, inventory: true, agentSetup: true, repoDirs: [], repoDirFaults: [], heal: [] },
+      ...{
+        history: false,
+        tools: true,
+        inventory: true,
+        agentSetup: true,
+        agentSessions: true,
+        repoDirs: [],
+        repoDirFaults: [],
+        heal: [],
+      },
     })
     expect(localIn({ localVersion: 1, inventory: false }).orThrow()).toMatchObject({
       ...{ history: true, tools: true, inventory: false, unknown: [] },
@@ -51,6 +61,7 @@ describe("local.json", () => {
         tools: true,
         inventory: true,
         agentSetup: true,
+        agentSessions: true,
         repoDirs: [],
         repoDirFaults: [],
         heal: [],

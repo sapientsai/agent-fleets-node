@@ -30,6 +30,7 @@ import { pointerPath } from "../src/pointer"
 import { lookAtSetup, SETUP_LIMITS, type SetupLook } from "../src/setup"
 import { serversIn } from "../src/toml"
 import { call, fakeHub, jobOrder, joined, places, put, reading, script, tempHome, writePolicy } from "./fixture"
+import { type Files, homeWith, node, someSyncs, until, write } from "./home"
 
 /** Which folders are looked in, so that a test can say that none was. */
 const seen = vi.hoisted(() => ({ paths: [] as Array<string>, hold: null as Promise<void> | null }))
@@ -55,15 +56,6 @@ afterEach(() => void vi.unstubAllEnvs())
 const ME = process.getuid!()
 const never = new AbortController().signal
 const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16)
-type Files = Readonly<Record<string, string>>
-const write = (home: string, files: Files): string => {
-  for (const [name, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(home, name)), { recursive: true })
-    writeFileSync(join(home, name), text)
-  }
-  return home
-}
-const homeWith = (files: Files): string => write(tempHome(), files)
 const json = (v: unknown): string => JSON.stringify(v)
 type More = Parameters<typeof lookAtSetup>[4]
 const lookIn = async (home: string, more: More = {}) =>
@@ -91,7 +83,7 @@ const FULL: Files = {
   ".claude/rules/style.md": "rule two",
   ".claude/rules/CLAUDE.md": "rule three",
   ".claude/rules/notes.txt": "no rule",
-  ".claude/rules/deep/more.md": "no walk",
+  ".claude/rules/deep/more.md": "rule four",
   ".claude/skills/draw/SKILL.md": "skill",
   ".claude/skills/draw/other.md": "part of it",
   ".claude/skills/empty/readme.md": "no skill",
@@ -139,6 +131,7 @@ const ROWS = [
   ["agent-rule", "claude/CLAUDE.md", hashOf(`rule one ${SECRET}`), {}],
   ["agent-rule", "claude/rules/CLAUDE.md", hashOf("rule three"), {}],
   ["agent-rule", "claude/rules/style.md", hashOf("rule two"), {}],
+  ["agent-rule", "claude/rules/deep/more.md", hashOf("rule four"), {}],
   ["agent-skill", "claude/draw", hashOf("skill"), {}],
   ["agent-command", "claude/ship", hashOf("command"), {}],
   ["agent-subagent", "claude/reader", hashOf(""), {}],
@@ -196,6 +189,7 @@ describe("a look at what the agent programs have", () => {
       "all/a.md": "a",
     })
     const home = homeWith({ ".claude/rules/plain.md": "p", ".claude/skills/own/SKILL.md": "o" })
+    symlinkSync(join(away, "all"), join(home, ".claude/rules/linked"))
     symlinkSync(join(away, "rule.md"), join(home, ".claude/CLAUDE.md"))
     symlinkSync(join(away, "their.md"), join(home, ".claude/rules/their.md"))
     symlinkSync(join(away, "nowhere.md"), join(home, ".claude/rules/nowhere.md"))
@@ -205,7 +199,7 @@ describe("a look at what the agent programs have", () => {
     const lookAt = theirs(join(home, ".claude/rules/their.md"), join(home, ".claude/skills/theirs"))
     const look = await lookIn(home, { lookAt })
     expect(look.found.map((t) => t.name)).toEqual(
-      ["CLAUDE.md", "rules/plain.md", "linked", "own", "a"].map((n) => `claude/${n}`),
+      ["CLAUDE.md", "rules/plain.md", "rules/linked/a.md", "linked", "own", "a"].map((n) => `claude/${n}`),
     )
     expect(look.why.isNone()).toBe(true)
     // And so is a plain file of another user.
@@ -220,7 +214,7 @@ describe("a look at what the agent programs have", () => {
     expect([look.found, look.why.orNull(), look.whole]).toEqual([[], ".claude: it is a link", []])
     const own = homeWith(FULL)
     const { found, why, whole } = await lookIn(own, { lookAt: theirs(join(own, ".codex")) })
-    expect([found.length, why.orNull(), whole]).toEqual([14, ".codex: another user owns it", PARTS.slice(0, 6)])
+    expect([found.length, why.orNull(), whole]).toEqual([15, ".codex: another user owns it", PARTS.slice(0, 6)])
     const file = await lookIn(homeWith({ ".codex": "" }))
     expect(file.why.orNull()).toBe(".codex: it is not a folder")
   })
@@ -234,6 +228,74 @@ describe("a look at what the agent programs have", () => {
     const bad = ["claude agent-skill", "claude agent-command", "codex agent-command"]
     expect(look.whole).toEqual(PARTS.filter((p) => !bad.includes(`${p.agent} ${p.kind}`)))
     expect(look.found).toHaveLength(ROWS.length - 3)
+  })
+  it("takes the rules and subagents of `claude` in folders up to 4 down, each by its path", async () => {
+    const home = homeWith({
+      ...{
+        ".claude/rules/web/style.md": "a",
+        ".claude/rules/1/2/3/4/in.md": "b",
+        ".claude/rules/1/2/3/4/5/out.md": "c",
+      },
+      ...{ ".claude/rules/top.md": "t", ".claude/agents/web/reader.md": "d", ".claude/rules/web/notes.txt": "" },
+      ...{ ".claude/commands/deep/a.md": "", ".codex/prompts/deep/a.md": "" },
+    })
+    expect(await namesIn(home)).toEqual([
+      ...["claude/rules/top.md", "claude/rules/1/2/3/4/in.md", "claude/rules/web/style.md", "claude/web/reader"],
+    ])
+    // A link that leads back up is gone through once, and what is another user's not at all.
+    symlinkSync(join(home, ".claude/rules"), join(home, ".claude/rules/web/round"))
+    const lookAt = theirs(join(home, ".claude/rules/1"))
+    const look = await lookIn(home, { lookAt })
+    expect(look.found.map((t) => t.name)).toEqual([
+      ...["claude/rules/top.md", "claude/rules/web/style.md", "claude/web/reader"],
+    ])
+    expect(look.whole).toHaveLength(PARTS.length)
+    const many = Object.fromEntries(Array.from({ length: 501 }, (_, i) => [`.claude/rules/${i % 2}/${i}.md`, ""]))
+    const full = await lookIn(homeWith(many))
+    expect([full.found.length, full.why.orNull()]).toEqual([
+      500,
+      "there are over 500 of the kind agent-rule for claude",
+    ])
+  })
+  it.runIf(ME !== 0)("counts no rule as gone when a folder below could not be read", async () => {
+    const home = homeWith({ ".claude/rules/a.md": "", ".claude/rules/shut/b.md": "" })
+    chmodSync(join(home, ".claude/rules/shut"), 0)
+    const look = await lookIn(home)
+    chmodSync(join(home, ".claude/rules/shut"), 0o700)
+    expect([look.found.map((t) => t.name), look.why.orNull()]).toEqual([
+      ["claude/rules/a.md"],
+      ".claude/rules/shut: EACCES",
+    ])
+    expect(look.whole).not.toContainEqual(PARTS[0])
+  })
+  it("keeps both rule files of `codex`, and says which one the other puts out", async () => {
+    const own = ["agent-rule", "codex/AGENTS.md", hashOf("a")]
+    expect(await rowsIn({ ".codex/AGENTS.md": "a" })).toEqual([[...own, {}]])
+    expect(await rowsIn({ ".codex/AGENTS.md": "a", ".codex/AGENTS.override.md": "b" })).toEqual([
+      ["agent-rule", "codex/AGENTS.override.md", hashOf("b"), {}],
+      [...own, { overridden: true }],
+    ])
+  })
+  it("takes the skills of `codex` in `.agents/skills` first, and then those in its own folder", async () => {
+    const home = homeWith({
+      ...{ ".agents/skills/both/SKILL.md": "first", ".agents/skills/new/SKILL.md": "n" },
+      ...{ ".codex/skills/both/SKILL.md": "second", ".codex/skills/old/SKILL.md": "o" },
+      ...{ ".agents/rules/a.md": "", ".agents/AGENTS.md": "" },
+    })
+    const skills = [
+      ["both", "first"],
+      ["new", "n"],
+      ["old", "o"],
+    ] as const
+    expect(rowsOf(await lookIn(home))).toEqual(
+      skills.map(([name, text]) => ["agent-skill", `codex/${name}`, hashOf(text), {}]),
+    )
+    const theirsNow = await lookIn(home, { lookAt: theirs(join(home, ".agents")) })
+    expect(theirsNow.why.orNull()).toBe(".agents: another user owns it")
+    expect(theirsNow.found.map((t) => t.name)).toEqual(["codex/both", "codex/old"])
+    expect(theirsNow.whole).not.toContainEqual(PARTS[7])
+    // It is there for `codex` only, and so is looked at when `.codex` is not there.
+    expect(await namesIn(homeWith({ ".agents/skills/a/SKILL.md": "" }))).toEqual(["codex/a"])
   })
   it("takes 500 of a kind for each agent, and not one more", async () => {
     const files = (n: number) =>
@@ -289,7 +351,7 @@ describe("a look at what the agent programs have", () => {
     const lookAt = (path: string) => (path.endsWith("commands") ? new Promise<never>(() => undefined) : stat(path))
     const { look, over } = lookAtSetup(1, home, () => true, never, { lookAt, limits: { ...SETUP_LIMITS, ms: 200 } })
     const { found, why, whole } = (await look).orThrow()
-    expect([found.length, why.orNull(), whole]).toEqual([4, "it took over 0.2 seconds", PARTS.slice(0, 2)])
+    expect([found.length, why.orNull(), whole]).toEqual([5, "it took over 0.2 seconds", PARTS.slice(0, 2)])
     expect(await Promise.race([over.then(() => true), wait(50, false)])).toBe(false)
   })
   it("gives nothing when something else begins, or the node stops", async () => {
@@ -335,6 +397,51 @@ commands = 1
       "both command url",
       "none",
     ])
+  })
+  it("go on after a list that has lists in it, however these are written", () => {
+    const text = `[mcp_servers.a]
+args = [
+  ["a", "b"],
+  ["[mcp_servers.no]", "]"], # ]]]
+  [ [1], [2,
+  3] ],
+  ["c"]
+]
+command = "x"
+[mcp_servers.b]
+args = ["[", '[']
+url = "y"
+[[other]]
+x = 1
+[mcp_servers.c]
+command = "z"`
+    expect(serversIn(text).map((s) => [s.name, s.hasCommand, s.hasAddress])).toEqual([
+      ...[
+        ["a", true, false],
+        ["b", false, true],
+        ["c", true, false],
+      ],
+    ])
+  })
+  it("are found at once also in a file that is made to be slow", () => {
+    const slow = [
+      ...[
+        ['"', '\\"'],
+        ["", '"\\'],
+        ["'", '"'],
+        ["", '"""\\'],
+        ["", "'''a"],
+        ["", "["],
+        ["[", '"\\"'],
+        ["", ' "a"'],
+      ],
+    ] as const
+    for (const [start, piece] of slow) {
+      const text = `[mcp_servers.a]\n${start}${piece.repeat(Math.floor((1024 * 1024 - 20) / piece.length))}`
+      const beganAt = performance.now()
+      expect(serversIn(text).map((s) => s.name)).toContain("a")
+      expect(performance.now() - beganAt).toBeLessThan(1500)
+    }
   })
   it("are no other section, and nothing in a text", () => {
     const text = `
@@ -490,37 +597,10 @@ const bytesOf = (p: Places): string =>
     .map((f) => readFileSync(f, "latin1"))
     .join("")
 const statusIn = (p: Places) => JSON.parse(readFileSync(statusPath(p), "utf8")) as NodeStatus
-const node = async (files: Files, more: object = {}, launcher = None<number>()) => {
-  const hub = await fakeHub()
-  const p = joined(places(), hub.url)
-  const home = homeWith(files)
-  vi.stubEnv("HOME", home)
-  writePolicy(p, { long: script("setTimeout(() => {}, 20_000)") })
-  const settings = (local: object) => put(localPath(p), json({ localVersion: 1, tools: false, ...local }))
-  settings(more)
-  const read = (host: string) => Promise.resolve(reading(host))
-  const open = (limits: Partial<Limits> = {}) =>
-    openNode({
-      ...{ places: p, read, launcher, systemDirs: [] },
-      limits: { tellMs: 0, firstLookMs: 0, clonesMs: 0, ...limits },
-    })
-  return { hub, p, home, open, settings }
-}
-const someSyncs = async (n: { readonly sync: () => Promise<void> }) => {
-  for (const _ of [1, 2, 3, 4]) {
-    await n.sync()
-    await wait(40)
-  }
-}
 const setupOf = (p: Places): ReadonlyArray<string> =>
   readItems(p)
     .map((all) => all.filter((i) => SETUP.includes(i.kind)).map((i) => `${i.kind} ${i.name}`))
     .getOrElse(() => [])
-const until = async (n: { readonly sync: () => Promise<void> }, holds: () => void) =>
-  vi.waitFor(async () => {
-    await n.sync()
-    holds()
-  }, 4000)
 const RULE = { ".claude/CLAUDE.md": "a" }
 
 describe("a node that looks at what the agent programs have", () => {
@@ -542,7 +622,7 @@ describe("a node that looks at what the agent programs have", () => {
     for (const f of [statusPath(w.p), join(w.p.state, "audit.jsonl")])
       expect(readFileSync(f, "utf8")).not.toContain(SECRET)
     expect((await call(w.p, "status")).out).toMatch(
-      /^agents {4}rule files, skills and the like of agent programs here now: 19$/m,
+      /^agents {4}rule files, skills and the like of agent programs here now: 20$/m,
     )
   })
   it("is turned off by its switch, which takes them out and keeps their facts, and on again", async () => {
@@ -558,8 +638,11 @@ describe("a node that looks at what the agent programs have", () => {
     await off.close()
     expect(setupOf(w.p)).toEqual([])
     expect(facts(w.p).filter(([, kind]) => kind === "agent-rule")).toEqual(before.filter(([, k]) => k === "agent-rule"))
-    expect(seen.paths.filter((path) => path.startsWith(w.home))).toEqual([])
-    expect((await call(w.p, "status")).out).not.toContain("agent programs")
+    // The other switch is still on, and its look is for one folder of each.
+    expect(
+      seen.paths.filter((path) => path.startsWith(w.home) && !/\/\.(claude|codex)(\/projects|\/sessions)?$/.test(path)),
+    ).toEqual([])
+    expect((await call(w.p, "status")).out).not.toMatch(/^agents/m)
     w.settings({ agentSetup: true })
     const on = w.open()
     await until(on, () => expect(setupOf(w.p)).toHaveLength(1))
@@ -697,6 +780,7 @@ describe("fleet-node inventory with what the agent programs have", () => {
         ...[plugin("claude/a@b", "1.0", true), plugin("claude/c@d", null, false)],
         { ...rule("codex/s", null, "agent-server"), detail: { type: "address" } },
         rule("codex/t", null, "agent-server"),
+        { ...rule("codex/AGENTS.md", "f"), detail: { overridden: true } },
       ]),
     )
     w.store.close()
@@ -708,6 +792,7 @@ describe("fleet-node inventory with what the agent programs have", () => {
   const RULES = [
     row("agent-rule", "claude/bad?[2J?.md", "0123456789abcdef"),
     row("agent-rule", "claude/big.md", "over 1 MB"),
+    row("agent-rule", "codex/AGENTS.md", "f", "  overridden"),
   ]
   const squeezed = (text: string): ReadonlyArray<string> => text.split("\n").map((l) => l.replace(/ {2,}/g, "  "))
   it("shows each with its kind, name, value and times, in a table of their own", async () => {
