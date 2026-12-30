@@ -17,7 +17,7 @@ The hub makes a token for this one machine: 64 hex digits, good once. Then, on t
 fleet-node join https://hub.example <token> --host box-a
 fleet-node run      # until ctrl-c
 fleet-node status   # what it may do, and how its last request went
-fleet-node inventory   # what this machine has, and since when
+fleet-node inventory   # what this machine has, since when and where
 ```
 
 - **`--host` is the name that the hub made the token for.** Left out, it is the machine's own name, in small letters.
@@ -125,9 +125,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 
 `~/.config/fleet-node/local.json` is for what this machine does without being asked. It is not needed. You write it, and the node never does. It is read when the node starts, and again for `fleet-node status`.
 
-**Without this file, 0.2.0 does three things by itself that 0.1.0 did not.** It keeps a history of how busy this machine is, on this machine. It tells the hub that history. And it tells the hub the release of the system, and which of 16 tools are here with their versions. It mends nothing until you write a rule.
+**Without this file, 0.2.0 does three things by itself that 0.1.0 did not.** It keeps a history of how busy this machine is, on this machine. It tells the hub that history. And it tells the hub the release of the system, and which of a fixed list of tools are here with their versions. It mends nothing until you write a rule.
 
-**From 0.3.0 the node also keeps an inventory,** on this machine. **After 0.3.0 it also tells the hub the changes in it,** each with its date. See below.
+**From 0.3.0 the node also keeps an inventory,** on this machine. **After 0.3.0 it also tells the hub the changes in it,** each with its date, and it finds more tools: agent programs, and what is in a user's own folders. See below.
 
 | To turn off                                            | Write                                                     |
 | ------------------------------------------------------ | --------------------------------------------------------- |
@@ -140,22 +140,43 @@ Then start the node again. The release of the system is still told, because ther
 
 - **`history`** is on when it is left out, or when there is no file. The node then keeps one sample a minute of how busy the machine was: the processor, the memory, the disk and the graphics card, each as a share from 0 to 100. The hub is told them once a minute, when there are new ones.
 - **It is written every 5 minutes** and when the node stops, so that a flash card lasts. A crash loses at most those 5 minutes. The newest 14 days are kept.
-- **`tools`** is on too when it is left out. After the first good request and every 6 hours, the node asks each tool of a fixed list for its version: `node`, `npm`, `pnpm`, `bun`, `deno`, `git`, `gh`, `docker`, `podman`, `ollama`, `claude`, `codex`, `python3`, `uv`, `rustc` and `tailscale`. It runs `<tool> --version` in `/`, with the node's own `PATH`, one at a time and never while a job or a command runs. Only the name and the version number leave the machine.
-- **Asking a tool for its version can make that tool write in the home of the node's user.** `rustc` under rustup does, for one. `"tools": false` turns the asking off.
-- **A tool counts only when that ends with exit code 0.** So one that isn't on the `PATH` of the service is not told, and a folder that pins another version may use another than the one that is told.
+- **`tools`** is on too when it is left out. After the first good request and every 6 hours, the node asks each of 19 tools for its version: `node`, `npm`, `pnpm`, `bun`, `deno`, `git`, `gh`, `docker`, `podman`, `ollama`, `claude`, `codex`, `gemini`, `opencode`, `aider`, `python3`, `uv`, `rustc` and `tailscale`. It runs `<tool> --version` in `/`, one at a time and never while a job or a command runs. Only the name and the version number leave the machine.
+- **Asking a tool for its version can make that tool write in the home of the node's user.** `rustc` under rustup does, for one, and `gemini` can leave temporary files in `.gemini`. `"tools": false` turns the asking off.
+- **It gets nothing from the network by being asked.** The node tells mise, rustup and corepack not to fetch a tool that isn't there yet.
+- **A tool counts only when that ends with exit code 0.** A folder that pins another version may use another than the one that is told.
 - **The hub is told the release of the system as well,** also with `"tools": false`.
 - **`inventory`** is on too when it is left out. It is about the dated changes, both keeping them here and telling the hub. With `false` the hub is still told what is here now, as `tools` says, and it may hold the changes that it was told before. 0.2.0 doesn't know this key. It passes over it, and its `status` names it.
+- **`toolDirs`** names at most 8 more folders to look for tools in, each by its full path. `~` is not one. One that isn't right is passed over, and `fleet-node status` names it. See below.
 - **`heal`** is the list of rules by which the machine mends itself. See below.
 - **A key that isn't known is passed over,** and `fleet-node status` names it. A file that isn't right turns all of this off, and `status` says why.
 - **No fault in it stops a sync, an order or an update.** A hub that doesn't know the history is asked again in an hour, and after any other fault the node waits a minute. A `history.db` that is broken is thrown away and made again. When it can't be used, no history is kept until the node starts again, and `status` says why.
 - **A version of `fleet-node` that is still on trial keeps no history.** It starts once the version has proven itself.
 
+### Where it looks for a tool
+
+A service has a short `PATH`, and a user's own programs are mostly not on it. So the node looks in these folders, and the first program of that name counts:
+
+1. the folders of its own `PATH`,
+2. in the home of its user: `.local/bin`, `bin`, `.cargo/bin`, `.bun/bin`, `.deno/bin`, `.opencode/bin`, `.npm-global/bin`, `.local/share/pnpm/bin`, `.local/share/pnpm`, `Library/pnpm/bin`, `Library/pnpm` and `.local/share/mise/shims`,
+3. `/opt/homebrew/bin` and `/snap/bin`,
+4. those of `toolDirs`, such as `{ "localVersion": 1, "toolDirs": ["/srv/tools/bin"] }`.
+
+The folders of the `PATH` are taken as they are, since the node runs its jobs from there already. Any other folder is passed over, unless all of these hold for the real folder that a link leads to:
+
+- the node's user or root owns it,
+- not everybody can write to it,
+- when its group can write to it, that is the user's own private group, root's, or on macOS `admin`. The private group is told only by its number, which is then the same as the user's.
+
+A program in such a folder must be owned by the node's user or root as well, and not everybody may write to it. If a tool is missing, look at these first.
+
+**This is only for asking a tool for its version.** A job or a command gets the `PATH` that it always got.
+
 ### What this machine has, and since when
 
-The node keeps a dated inventory of its own machine in `inventory.db`. You can read it on the machine, with no hub:
+The node keeps an inventory of its own machine in `inventory.db`: what is here now, and each change of that with its date. You can read it on the machine, with no hub:
 
 ```bash
-fleet-node inventory                        # what is here now, each with its value and since when
+fleet-node inventory                        # what is here now, since when, when last seen, and where a tool is
 fleet-node inventory --changes              # each change, the newest first
 fleet-node inventory --changes --since 30   # only those of the last 30 days
 ```
@@ -163,7 +184,8 @@ fleet-node inventory --changes --since 30   # only those of the last 30 days
 With `--json`, each gives the same as JSON, with its times in milliseconds. The command writes nothing, and works while the node runs.
 
 - **What is kept:** the release of the system, each tool of the list above with its version, and the version of `fleet-node`.
-- **A row is written only when something changed.** The first look writes all that it found. So the first date of a thing says when the node first saw it, and not when it was installed.
+- **Where a tool is stays on this machine.** The hub is never told it, and it is not among the changes. With `--json` it is in `detail`, which also says `"agent": true` for an agent program: `claude`, `codex`, `gemini`, `opencode` and `aider`.
+- **A change is written only when something changed.** That a tool is now in another folder is none. The first look writes all that it found. So the first date of a thing says when the node first saw it, and not when it was installed.
 - **It needs no hub.** When no request was good in the first minute, the node looks all the same, and then every 6 hours. The hub is told at the next good request. The node notes its own version when it starts.
 - **A tool went away when two looks in a row didn't find it.** One look can miss a tool, such as on a busy machine. The count starts anew with the node.
 - **With `"tools": false`** nothing is written about tools, also not that one went away. Those that were seen before stay in the list as they were.

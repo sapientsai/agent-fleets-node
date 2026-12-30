@@ -1,22 +1,32 @@
 /** What a machine has and when that changed: in the store, in a node, and as `fleet-node inventory` tells it. */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { setTimeout as wait } from "node:timers/promises"
 
-import { None, Option } from "functype"
+import { Map as FMap, None, Option } from "functype"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { PROGRAM_VERSION } from "../src/about"
 import { type Change, changesIn, type HistoryRequest, type Inventory, MOST_CHANGES } from "../src/contract"
 import type { Places } from "../src/files"
 import { dbPath } from "../src/database"
-import { type Fact, MOST_FACTS, openFacts, readFacts } from "../src/facts"
+import { type Fact, MOST_FACTS, openFacts, readFacts, readItems } from "../src/facts"
 import { keeperIn, openInventory } from "../src/inventory"
 import { localPath } from "../src/local"
 import { type Limits, type NodeStatus, openNode, statusPath } from "../src/node"
 import { pointerPath } from "../src/pointer"
 import { openStore, storePath } from "../src/store"
+import type { Look } from "../src/tools"
 import { call, fakeHub, joined, places, program, put, reading, refresh, tempHome, textOf, writePolicy } from "./fixture"
 
 const HOUR = 60 * 60_000
@@ -38,10 +48,23 @@ const world = (p = places()) => {
   const store = openFacts(p, warn).orThrow()
   return { p, warn, store, keeper: keeperIn(store, warn) }
 }
-const look = (at: number, tools: Readonly<Record<string, string | null>> | null, osRelease = "6.1"): Inventory => ({
-  ...{ at, osRelease },
-  tools: tools === null ? null : Object.entries(tools).map(([name, version]) => ({ name, version })),
+const lookWith = (inventory: Inventory, dir = "/srv/bin"): Look => ({
+  inventory,
+  paths: FMap((inventory.tools ?? []).map(({ name }) => [name, `${dir}/${name}`] as const)),
 })
+const look = (
+  at: number,
+  tools: Readonly<Record<string, string | null>> | null,
+  osRelease = "6.1",
+  dir = "/srv/bin",
+): Look =>
+  lookWith(
+    {
+      ...{ at, osRelease },
+      tools: tools === null ? null : Object.entries(tools).map(([name, version]) => ({ name, version })),
+    },
+    dir,
+  )
 /** All rows, the oldest first, without the kind. */
 const rows = (p: Places) =>
   readFacts(p)
@@ -130,8 +153,8 @@ describe("the changes of what a machine has", () => {
   it("say nothing of a release that is not known", () => {
     const { p, keeper, store } = world()
     keeper.saw(look(1, {}))
-    keeper.saw({ at: 2, osRelease: null, tools: [] })
-    keeper.saw({ at: 3, osRelease: null, tools: [] })
+    keeper.saw(lookWith({ at: 2, osRelease: null, tools: [] }))
+    keeper.saw(lookWith({ at: 3, osRelease: null, tools: [] }))
     expect(rows(p)).toEqual([[1, "release", "6.1"]])
     store.close()
   })
@@ -237,6 +260,157 @@ describe("the changes of what a machine has", () => {
   })
 })
 
+/** As 0.3.0 made it, with the text that it used. */
+const OLD = `
+  CREATE TABLE fact (
+    seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, value TEXT, there INTEGER NOT NULL
+  ) STRICT;
+  PRAGMA user_version = 1;
+  INSERT INTO fact (at, kind, name, value, there) VALUES
+    (1, 'os', 'release', '6.1', 1), (1, 'tool', 'git', '2.1', 1), (1, 'tool', 'uv', NULL, 1), (1, 'tool', 'bun', '1.0', 1),
+    (5, 'tool', 'git', '2.2', 1), (6, 'tool', 'bun', NULL, 0);
+`
+const items = (p: Places) =>
+  readItems(p)
+    .orThrow()
+    .map((i) => [i.name, i.value, i.since, i.seenAt])
+describe("what is here now", () => {
+  it("has a row for each thing, with where it is and when it was last seen", () => {
+    const { p, keeper, store } = world()
+    keeper.runs("1.0.0", 1)
+    keeper.saw(look(2, { claude: "2.1", git: "2.1", uv: null }))
+    keeper.saw(look(3, { claude: "2.1", git: "2.2", uv: null }, "6.1", "/opt/other"))
+    const at = (name: string) => ({ path: `/opt/other/${name}` })
+    expect(readItems(p).orThrow()).toEqual([
+      { kind: "os", name: "release", value: "6.1", detail: {}, since: 2, seenAt: 3 },
+      { kind: "program", name: "fleet-node", value: "1.0.0", detail: {}, since: 1, seenAt: 3 },
+      { kind: "tool", name: "claude", value: "2.1", detail: { ...at("claude"), agent: true }, since: 2, seenAt: 3 },
+      { kind: "tool", name: "git", value: "2.2", detail: at("git"), since: 3, seenAt: 3 },
+      { kind: "tool", name: "uv", value: null, detail: at("uv"), since: 2, seenAt: 3 },
+    ])
+    expect(keeper.state().here).toBe(5)
+    // Another folder is no change that is worth a date.
+    expect(rows(p).filter(([, name]) => name === "claude")).toEqual([[2, "claude", "2.1"]])
+    expect(JSON.stringify(readFacts(p).orThrow())).not.toContain("/opt")
+    store.close()
+  })
+  it("keeps a tool that was missed once as it was, loses it at the second miss, and has it anew when it is back", () => {
+    const { p, keeper, store } = world()
+    const git = (at: number, tools: Readonly<Record<string, string>>) => {
+      keeper.saw(look(at, tools))
+      return items(p).filter(([name]) => name === "git")
+    }
+    expect(git(1, { git: "2.1" })).toEqual([["git", "2.1", 1, 1]])
+    expect(git(2, { git: "2.1" })).toEqual([["git", "2.1", 1, 2]])
+    expect(git(3, {})).toEqual([["git", "2.1", 1, 2]])
+    expect(git(4, {})).toEqual([])
+    expect(git(5, {})).toEqual([])
+    expect(git(6, { git: "2.1" })).toEqual([["git", "2.1", 6, 6]])
+    store.close()
+  })
+  it("leaves the tools as they were while they are turned off", () => {
+    const { p, keeper, store } = world()
+    keeper.saw(look(1, { git: "2.1" }))
+    for (const at of [2, 3, 4]) keeper.saw(look(at, null))
+    expect(items(p)).toEqual([
+      ["release", "6.1", 1, 4],
+      ["git", "2.1", 1, 1],
+    ])
+    store.close()
+  })
+  it("is written with the changes, or neither is", () => {
+    const { p, keeper, store } = world()
+    keeper.saw(look(1, { git: "2.1", uv: "0.9" }))
+    withDb(factsPath(p), (db) =>
+      db.exec("CREATE TRIGGER no BEFORE UPDATE ON item WHEN new.name = 'uv' BEGIN SELECT raise(ABORT, 'secret'); END"),
+    )
+    const before = [items(p), rows(p)]
+    keeper.saw(look(2, { git: "2.2", uv: "0.9" }))
+    expect([items(p), rows(p)]).toEqual(before)
+    expect(keeper.state().off.orNull()).toBe("inventory.db: SQLite error 19")
+    store.close()
+  })
+  it("comes from the changes in a file of 0.3.0, which stays one that 0.3.0 can use", () => {
+    const p = places()
+    mkdirSync(p.data, { recursive: true, mode: 0o700 })
+    withDb(factsPath(p), (db) => db.exec(OLD))
+    chmodSync(factsPath(p), 0o600)
+    const before = rows(p)
+    const w = world(p)
+    expect(w.warn).not.toHaveBeenCalled()
+    const from = [
+      ["release", "6.1", 1, 1],
+      ["git", "2.2", 5, 5],
+      ["uv", null, 1, 1],
+    ]
+    expect([items(p), rows(p)]).toEqual([from, before])
+    w.store.close()
+    expect(withDb(factsPath(p), (db) => db.prepare("PRAGMA user_version").get()?.user_version)).toBe(1)
+    // A version of before notes a change, and doesn't know of the items. A later one kept a thing that this one doesn't know.
+    withDb(factsPath(p), (db) =>
+      db.exec(`INSERT INTO fact (at, kind, name, value, there) VALUES
+        (7, 'tool', 'git', '2.3', 1), (7, 'tool', 'uv', NULL, 0), (7, 'tool', 'gh', '1.1', 1);
+        INSERT INTO item VALUES ('later', 'thing', 'x', '{"a":1}', 3, 4)`),
+    )
+    const again = world(p)
+    expect(items(p)).toEqual([
+      ["thing", "x", 3, 4],
+      ["release", "6.1", 1, 1],
+      ["gh", "1.1", 7, 7],
+      ["git", "2.3", 7, 7],
+    ])
+    again.store.close()
+  })
+  it("goes by the changes that a version of before noted, whatever they have in common with what was here", () => {
+    const { p, keeper, store } = world()
+    keeper.saw(look(1, { git: "2.1", uv: null, gh: "1.0", bun: null }))
+    store.close()
+    withDb(factsPath(p), (db) =>
+      db.exec(`INSERT INTO fact (at, kind, name, value, there) VALUES
+        (6, 'tool', 'git', NULL, 0), (7, 'tool', 'git', '2.1', 1), (1, 'tool', 'gh', '1.1', 1), (1, 'tool', 'bun', NULL, 0),
+        (8, 'later', 'thing', 'x', 1)`),
+    )
+    const again = world(p)
+    // One is back with the same version, two changed with no time between, and one is of a kind that only a later version knows.
+    expect(items(p)).toEqual([
+      ["release", "6.1", 1, 1],
+      ["gh", "1.1", 1, 1],
+      ["git", "2.1", 7, 7],
+      ["uv", null, 1, 1],
+    ])
+    again.store.close()
+  })
+  it("keeps what is known of a thing over a start", () => {
+    const { p, keeper, store } = world()
+    keeper.saw(look(1, { git: "2.1" }))
+    keeper.saw(look(2, { git: "2.1" }))
+    const before = readItems(p)
+      .orThrow()
+      .map((i) => JSON.stringify([i.detail, i.since, i.seenAt]))
+    store.close()
+    const again = world(p)
+    expect(
+      readItems(p)
+        .orThrow()
+        .map((i) => JSON.stringify([i.detail, i.since, i.seenAt])),
+    ).toEqual(before)
+    again.store.close()
+  })
+  it("goes on with a detail that is broken", () => {
+    const { p, keeper, store } = world()
+    keeper.saw(look(1, { git: "2.1", uv: "1.0" }))
+    withDb(factsPath(p), (db) =>
+      db.exec("UPDATE item SET detail = 'x' WHERE name = 'git'; UPDATE item SET detail = '[1]' WHERE name = 'uv'"),
+    )
+    expect(
+      readItems(p)
+        .orThrow()
+        .map((i) => i.detail),
+    ).toEqual([{}, {}, {}])
+    store.close()
+  })
+})
+
 const TRIAL = { version: PROGRAM_VERSION, id: ID, startedAt: 1, crashes: 0 }
 const pointAt = (p: Places, trial: object | null): void => {
   const plain = { updateVersion: 1, current: PROGRAM_VERSION, previous: null, pending: null, last: null }
@@ -251,7 +425,7 @@ const node = async (launcher = None<number>(), local = `{"localVersion":1,"tools
   put(localPath(p), local)
   const read = (host: string) => Promise.resolve(reading(host))
   const open = (limits: Partial<Limits> = { toolsMs: 0 }) =>
-    openNode({ places: p, read, launcher, limits: { tellMs: 0, ...limits } })
+    openNode({ places: p, read, launcher, systemDirs: [], limits: { tellMs: 0, ...limits } })
   return { hub, p, open }
 }
 /** The changes of each request that told some. */
@@ -261,6 +435,8 @@ const toldIn = (histories: ReadonlyArray<HistoryRequest>) =>
 const toolFolder = () => {
   const dir = tempHome()
   vi.stubEnv("PATH", dir)
+  // Nor are those of whoever runs the tests.
+  vi.stubEnv("HOME", tempHome())
   return dir
 }
 const git = (p: Places) =>
@@ -314,7 +490,13 @@ describe("a node that keeps what the machine has", () => {
     await n.sync()
     await n.close()
     expect(existsSync(w.p.data)).toBe(false)
-    expect(statusIn(w.p).inventory).toEqual({ kept: 0, changedAt: null, off: "local.json is no good", notTold: null })
+    expect(statusIn(w.p).inventory).toEqual({
+      kept: 0,
+      changedAt: null,
+      here: 0,
+      off: "local.json is no good",
+      notTold: null,
+    })
   })
   it("looks at itself a minute after its start when no hub answers, then every 6 hours, and tells it later", async () => {
     const dir = toolFolder()
@@ -427,7 +609,7 @@ describe("a node that keeps what the machine has", () => {
     await n.sync()
     await n.close()
     expect((await call(w.p, "status")).out).toMatch(
-      /^inventory changes kept on this machine: 1, the last \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/m,
+      /^inventory things here now: 1, changes kept on this machine: 1, the last \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/m,
     )
   })
 })
@@ -536,9 +718,43 @@ describe("a node that tells its changes", () => {
     expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true)
     expect(statusIn(w.p)).toMatchObject({ why: null, history: { off: null, notTold: null }, inventory: { off: null } })
     expect((await call(w.p, "status")).out).toMatch(
-      /^inventory changes .*\. Not told to the hub: the hub doesn't take the changes$/m,
+      /^inventory things here now: 2, changes .*\. Not told to the hub: the hub doesn't take the changes$/m,
     )
     await n.close()
+  })
+  it("finds a tool that isn't on its PATH, keeps where it is, and tells the hub only its version", async () => {
+    toolFolder()
+    const bin = join(process.env.HOME!, ".local", "bin")
+    const mine = tempHome()
+    mkdirSync(bin, { recursive: true, mode: 0o755 })
+    program(join(bin, "claude"), "echo 2.1.0")
+    program(join(mine, "aider"), "echo aider 0.86.2")
+    const w = await node(None(), JSON.stringify({ localVersion: 1, toolDirs: [mine, "no/full/path"] }))
+    const n = w.open()
+    await vi.waitFor(async () => {
+      await n.sync()
+      expect(
+        toldIn(w.hub.histories)
+          .at(-1)
+          ?.map((c) => c.name),
+      ).toEqual(expect.arrayContaining(["claude", "aider"]))
+    }, 10_000)
+    await n.close()
+    const here = readItems(w.p)
+      .orThrow()
+      .filter((i) => i.kind === "tool")
+    expect(here.map((i) => [i.name, i.detail])).toEqual([
+      ["aider", { path: join(mine, "aider"), agent: true }],
+      ["claude", { path: join(bin, "claude"), agent: true }],
+    ])
+    const said = JSON.stringify([w.hub.histories, w.hub.seen])
+    for (const no of [bin, mine, "claude/", "/claude", "detail", '"agent', "seenAt"]) expect(said).not.toContain(no)
+    const status = (await call(w.p, "status")).out
+    expect(status).toContain("ignored   in toolDirs of local.json: toolDirs[1]: it is not a full path")
+    expect(status).toMatch(/^inventory things here now: 4, changes kept/m)
+    expect(status).not.toContain(mine)
+    chmodSync(mine, 0o777)
+    expect((await call(w.p, "status")).out).toContain(`toolDirs of local.json: ${mine}: everybody can write to it`)
   })
   it("tells nothing of a tool once they are turned off, also of those that it kept before", async () => {
     program(join(toolFolder(), "git"), "echo 1.0")
@@ -612,24 +828,47 @@ describe("fleet-node inventory", () => {
     const { p, store, now } = running()
     const { code, out, err } = await call(p, "inventory")
     expect([code, err]).toEqual([0, ""])
+    const seen = `seen ${iso(now - DAY)}`
     expect(out.split("\n")).toEqual([
-      `os       release     6.1              since ${T_TEXT}`,
-      `program  fleet-node  1.0.0            since ${T_TEXT}`,
-      `tool     git         2.2              since ${iso(now - 3 * DAY)}`,
-      `tool     uv          gave no version  since ${T_TEXT}`,
+      `os       release     6.1              since ${T_TEXT}  ${seen}`,
+      `program  fleet-node  1.0.0            since ${T_TEXT}  ${seen}`,
+      `tool     git         2.2              since ${iso(now - 3 * DAY)}  ${seen}  /srv/bin/git`,
+      `tool     uv          gave no version  since ${T_TEXT}  ${seen}  /srv/bin/uv`,
     ])
+    const seenAt = now - DAY
     expect(JSON.parse((await call(p, "inventory", "--json")).out)).toEqual({
       inventoryVersion: 1,
       here: [
-        { kind: "os", name: "release", value: "6.1", since: T },
-        { kind: "program", name: "fleet-node", value: "1.0.0", since: T },
-        { kind: "tool", name: "git", value: "2.2", since: now - 3 * DAY },
-        { kind: "tool", name: "uv", value: null, since: T },
+        { kind: "os", name: "release", value: "6.1", since: T, detail: {}, seenAt },
+        { kind: "program", name: "fleet-node", value: "1.0.0", since: T, detail: {}, seenAt },
+        { kind: "tool", name: "git", value: "2.2", since: now - 3 * DAY, detail: { path: "/srv/bin/git" }, seenAt },
+        { kind: "tool", name: "uv", value: null, since: T, detail: { path: "/srv/bin/uv" }, seenAt },
       ],
     })
     // The node goes on writing.
     store.add([]).orThrow()
     store.close()
+  })
+  it("shows a path with no sign in it that a terminal would act on", async () => {
+    const { p, keeper, store } = world()
+    keeper.saw(look(1, { git: "2.1" }, "6.1", "/srv/\u001b[2J"))
+    expect((await call(p, "inventory")).out).toMatch(/ {2}\/srv\/\?\[2J\/git$/)
+    store.close()
+  })
+  it("works out what is here from the changes in a file of 0.3.0, and makes no table in it", async () => {
+    const p = places()
+    mkdirSync(p.data, { recursive: true, mode: 0o700 })
+    withDb(factsPath(p), (db) => db.exec(OLD))
+    chmodSync(factsPath(p), 0o600)
+    const before = readFileSync(factsPath(p))
+    expect((await call(p, "inventory")).out.split("\n")).toEqual([
+      "os    release  6.1              since 1970-01-01T00:00:00Z",
+      "tool  git      2.2              since 1970-01-01T00:00:00Z",
+      "tool  uv       gave no version  since 1970-01-01T00:00:00Z",
+    ])
+    const { here } = JSON.parse((await call(p, "inventory", "--json")).out) as { here: ReadonlyArray<unknown> }
+    expect(here[1]).toEqual({ kind: "tool", name: "git", value: "2.2", since: 5, detail: {}, seenAt: null })
+    expect([readFileSync(factsPath(p)).equals(before), readdirSync(p.data)]).toEqual([true, ["inventory.db"]])
   })
   it("tells the changes, the newest first, and only those of so many days", async () => {
     const { p, store, now } = running()

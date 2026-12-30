@@ -19,7 +19,10 @@ const machine = (tools: Readonly<Record<string, string>>) => {
   vi.stubEnv("HOME", dir)
   return dir
 }
-const toolsOf = async (limitMs = 2000) => (await takeInventory(1, true, () => true, never, { limitMs })).orThrow().tools
+/** With none of the folders that every machine may have. */
+const lookOf = async (more: ReadonlyArray<string> = [], limitMs = 2000) =>
+  (await takeInventory(1, true, () => true, never, { limitMs, more, system: [] })).orThrow()
+const toolsOf = async (limitMs = 2000) => (await lookOf([], limitMs)).inventory.tools
 
 describe("the version in what a tool prints", () => {
   it.each([
@@ -40,22 +43,9 @@ describe("the version in what a tool prints", () => {
 describe("the tools", () => {
   it("are a fixed list of plain names, which the contract takes", () => {
     expect(TOOLS).toEqual([
-      ...[
-        "node",
-        "npm",
-        "pnpm",
-        "bun",
-        "deno",
-        "git",
-        "gh",
-        "docker",
-        "podman",
-        "ollama",
-        "claude",
-        "codex",
-        "python3",
-      ],
-      ...["uv", "rustc", "tailscale"],
+      ...["node", "npm", "pnpm", "bun", "deno", "git", "gh", "docker", "podman", "ollama"],
+      ...["claude", "codex", "gemini", "opencode", "aider"],
+      ...["python3", "uv", "rustc", "tailscale"],
     ])
     const tools = TOOLS.map((name) => ({ name, version: null }))
     expect(inventoryIn({ at: 1, osRelease: null, tools }).isRight()).toBe(true)
@@ -80,7 +70,7 @@ describe("the tools", () => {
       { name: "gh", version: null },
     ])
   })
-  it("get only a PATH, a HOME and a plain language, start in /, and are asked for nothing but the version", async () => {
+  it("get only a PATH, a HOME, a plain language and a no to the network, start in /, and are asked for nothing but the version", async () => {
     vi.stubEnv("MADE_UP_SECRET", "x")
     const dir = machine({ node: `/usr/bin/env >"$HOME/env"; echo "$PWD $*" >"$HOME/how"; echo 1.0` })
     await toolsOf()
@@ -89,7 +79,18 @@ describe("the tools", () => {
       .map((l) => l.split("=")[0])
       // These three are the shell's own.
       .filter((n) => n !== "" && !["PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"].includes(n!))
-    expect(names.toSorted()).toEqual(["HOME", "LANG", "PATH"])
+    // The last three keep a shim from getting a tool from the network, only because it was asked for its version.
+    expect(names.toSorted()).toEqual([
+      "COREPACK_ENABLE_NETWORK",
+      "HOME",
+      "LANG",
+      "MISE_NOT_FOUND_AUTO_INSTALL",
+      "PATH",
+      "RUSTUP_AUTO_INSTALL",
+    ])
+    expect(textOf(join(dir, "env"))).toMatch(/^MISE_NOT_FOUND_AUTO_INSTALL=false$/m)
+    expect(textOf(join(dir, "env"))).toMatch(/^RUSTUP_AUTO_INSTALL=0$/m)
+    expect(textOf(join(dir, "env"))).toMatch(/^COREPACK_ENABLE_NETWORK=0$/m)
     expect(textOf(join(dir, "how"))).toBe("/ --version\n")
   })
   it("are given up at the time limit, with all that they started", async () => {
@@ -102,7 +103,7 @@ describe("the tools", () => {
   })
   it("are not asked when the owner turned them off", async () => {
     const dir = machine({ node: `echo x >"$HOME/ran"` })
-    const has = (await takeInventory(7, false, () => true, never)).orThrow()
+    const has = (await takeInventory(7, false, () => true, never)).orThrow().inventory
     expect(has).toEqual({ at: 7, osRelease: expect.any(String), tools: null })
     expect(existsSync(join(dir, "ran"))).toBe(false)
   })
@@ -122,6 +123,8 @@ describe("the tools", () => {
   })
   it("may be none at all, and with no PATH either", async () => {
     vi.stubEnv("PATH", undefined)
-    expect((await takeInventory(1, true, () => true, never, { names: ["made-up-tool"] })).orThrow().tools).toEqual([])
+    expect(
+      (await takeInventory(1, true, () => true, never, { names: ["made-up-tool"] })).orThrow().inventory.tools,
+    ).toEqual([])
   })
 })

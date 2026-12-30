@@ -9,8 +9,9 @@ import { type Either, Left, List, None, Option, Right, Try } from "functype"
 
 import { hubIn, loadConfig, saveConfig } from "./config"
 import { isHigh, JOIN_VERSION, joinAnswerIn, joinRequestIn } from "./contract"
-import { type Fact, readFacts } from "./facts"
+import { type Fact, type Item, readFacts, readItems } from "./facts"
 import { because, jsonIn, makeOwnDir, type Places, placesIn, readOwn } from "./files"
+import { toolDirFault } from "./find"
 import { folderFault } from "./folders"
 import { HELPER_HINTS, helperText, sudoersHints, sudoersText } from "./helper"
 import { ask } from "./hub"
@@ -26,7 +27,7 @@ import { unitHints, type UnitKind, unitText } from "./units"
 const USAGE = `fleet-node join <hub-url> <token> [--host <name>]   join a hub, with a token that it gave for this machine
 fleet-node run                                     ask the hub every 10 seconds, until stopped
 fleet-node status                                  what this node may do, and how its last request went
-fleet-node inventory [--json]                      what this machine has, and since when. It asks no hub
+fleet-node inventory [--json]                      what this machine has, since when and where. It asks no hub
                      --changes [--since <days>]    each change of that, the newest first
 fleet-node install [--set-current]                 put this version and its launcher in ~/.local/lib/fleet-node
 fleet-node units --systemd | --launchd             print a file that keeps it running, and say where to save it
@@ -158,12 +159,16 @@ const timeOf = (at: number): string =>
   Try(() => new Date(at).toISOString().replace(/\.\d+Z$/, "Z")).getOrElse(() => "at a time that is no good")
 const inventoryLine = ({ inventory }: NodeStatus): string => {
   if (inventory === undefined) return "none yet"
-  const { kept, changedAt, off, notTold } = inventory
+  const { kept, changedAt, here: count, off, notTold } = inventory
   const last = Option(changedAt).fold(
     () => "",
     (at) => `, the last ${timeOf(at)}`,
   )
-  const facts = `changes kept on this machine: ${kept}${last}`
+  const things = Option(count).fold(
+    () => "",
+    (n) => `things here now: ${n}, `,
+  )
+  const facts = `${things}changes kept on this machine: ${kept}${last}`
   const here = Option(off).fold(
     () => facts,
     (why) => (kept === 0 ? `off: ${why}` : `${facts}. Not all are: ${why}`),
@@ -213,8 +218,14 @@ const status = (places: Places, out: Out): number => {
   )
   loadLocal(places).fold(
     (e) => out(`local     nothing is done of its own accord: ${e.message}`),
-    ({ unknown }) => {
+    ({ unknown, toolDirs, toolDirFaults }) => {
       if (unknown.length > 0) out(`ignored   ${unknown.join(", ")} in local.json (this version doesn't know it)`)
+      const bad = toolDirs.flatMap((dir) =>
+        toolDirFault(dir)
+          .map((why) => `${dir}: ${why}`)
+          .toArray(),
+      )
+      toolDirFaults.concat(bad).forEach((why) => out(`ignored   in toolDirs of local.json: ${why}`))
     },
   )
   readOwn(statusPath(places), false)
@@ -239,11 +250,6 @@ const status = (places: Places, out: Out): number => {
 
 const DAY_MS = 24 * 60 * 60_000
 type Asked = { readonly isJson: boolean; readonly isChanges: boolean; readonly days: Option<number> }
-/** The newest of each thing, when that is there. */
-const hereNow = (facts: ReadonlyArray<Fact>): ReadonlyArray<Fact> =>
-  facts
-    .filter((f, i) => facts.findIndex((g) => g.kind === f.kind && g.name === f.name) === i && f.there)
-    .toSorted((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name))
 /** In columns, each as wide as its longest. */
 const tableOf = (rows: ReadonlyArray<ReadonlyArray<string>>): string =>
   rows
@@ -254,31 +260,45 @@ const tableOf = (rows: ReadonlyArray<ReadonlyArray<string>>): string =>
         .trimEnd(),
     )
     .join("\n")
-const valueOf = ({ value, there }: Fact): string => (there ? (value ?? "gave no version") : "went away")
+const valueOf = ({ value, there }: Pick<Fact, "value" | "there">): string =>
+  there ? (value ?? "gave no version") : "went away"
 const changesText = (facts: ReadonlyArray<Fact>, isJson: boolean): string => {
   if (isJson) return JSON.stringify({ inventoryVersion: 1, changes: facts }, null, 2)
   return facts.length === 0 ? "no changes" : tableOf(facts.map((f) => [timeOf(f.at), f.kind, f.name, valueOf(f)]))
 }
-const hereText = (facts: ReadonlyArray<Fact>, isJson: boolean): string => {
+const itemRow = ({ kind, name, value, detail, since, seenAt }: Item): ReadonlyArray<string> => [
+  ...[kind, name, valueOf({ value, there: true }), `since ${timeOf(since)}`],
+  Option(seenAt).fold(
+    () => "",
+    (at) => `seen ${timeOf(at)}`,
+  ),
+  typeof detail.path === "string" ? detail.path.replace(/[\p{Cc}\p{Cf}]/gu, "?") : "",
+]
+const hereText = (items: ReadonlyArray<Item>, isJson: boolean): string => {
   if (isJson) {
-    const here = facts.map(({ kind, name, value, at }) => ({ kind, name, value, since: at }))
-    return JSON.stringify({ inventoryVersion: 1, here }, null, 2)
+    return JSON.stringify({ inventoryVersion: 1, here: items }, null, 2)
   }
-  return facts.length === 0
-    ? "nothing is known yet"
-    : tableOf(facts.map((f) => [f.kind, f.name, valueOf(f), `since ${timeOf(f.at)}`]))
+  return items.length === 0 ? "nothing is known yet" : tableOf(items.map(itemRow))
 }
 /** From this machine's own file. It writes nothing. */
-const inventory = (places: Places, { isJson, isChanges, days }: Asked, out: Out): number =>
-  readFacts(places).fold(
+const inventory = (places: Places, { isJson, isChanges, days }: Asked, out: Out): number => {
+  const from = days.map((d) => Date.now() - d * DAY_MS).getOrElse(() => 0)
+  const text = isChanges
+    ? readFacts(places).map((facts) =>
+        changesText(
+          facts.filter((f) => f.at >= from),
+          isJson,
+        ),
+      )
+    : readItems(places).map((items) => hereText(items, isJson))
+  return text.fold(
     (e) => fails(1, e.message),
-    (facts) => {
-      const from = days.map((d) => Date.now() - d * DAY_MS).getOrElse(() => 0)
-      const recent = facts.filter((f) => f.at >= from)
-      out(isChanges ? changesText(recent, isJson) : hereText(hereNow(facts), isJson))
+    (said) => {
+      out(said)
       return 0
     },
   )
+}
 
 const prints = (made: Either<Error, string>, hints: ReadonlyArray<string>, out: Out): number =>
   made.fold(

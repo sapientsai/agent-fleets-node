@@ -2,7 +2,16 @@
 
 ## Not released yet
 
-**After the update the node tells the hub one thing that 0.3.0 did not: when each thing on its machine changed.** That is the release of the system, the 16 tools with their versions, and its own version, each with the date that the node noted. `"inventory": false` in `local.json` turns it off, together with keeping them, and `"tools": false` leaves out the tools.
+**After the update the node tells the hub two things that 0.3.0 did not.**
+
+1. **More tools, with their versions.** It looks for the agent programs `gemini`, `opencode` and `aider` too. And it finds tools in a user's own folders, such as `~/.local/bin`, which the short `PATH` of a service hid. `"tools": false` in `local.json` turns off all of the tools.
+2. **When each thing on its machine changed:** the release of the system, the tools, and its own version, each with the date that the node noted. `"inventory": false` turns it off, together with keeping them, and `"tools": false` leaves out the tools.
+
+- Added: `inventory.db` has what is here now beside the changes, with where each tool is and when it was last seen. 0.3.0 can still use the file. Where a tool is never leaves the machine.
+- Added: `fleet-node inventory` tells where each tool is, and when each thing was last seen. With `--json` each has `detail` and `seenAt`.
+- Added: `"toolDirs"` in `local.json` names up to 8 more folders to look for tools in. A folder that is not on the `PATH` is passed over when others can write to it. `docs/node.md` has the rules.
+- Added: `fleet-node status` tells how many things are here now.
+- Changed: a tool that is asked for its version is told not to fetch anything: mise, rustup and corepack would do that for one that isn't there yet.
 
 - Added: `POST v1/history` has one more key, `changes`: the last 100 changes, and the newest of each thing that is not among those. A hub puts them in place of what it held. They are told after each start and after each change.
 - Added: a hub that kept the changes answers `"changes": "kept"`. One that doesn't know them passes over the key and answers as before. The node then tells it all the rest, and tries the changes again in an hour, so a hub that is updated later needs no restart of the nodes.

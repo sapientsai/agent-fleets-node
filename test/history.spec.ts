@@ -189,7 +189,7 @@ const node = async (launcher = None<number>(), local = "", limits: Partial<Limit
   if (isAsked && !process.env.PATH?.startsWith(tmpdir())) throw new Error("this test would ask the real tools")
   const minute = { now: 0 }
   const read = (host: string) => Promise.resolve({ ...at(minute.now * 60_000), host })
-  const open = () => openNode({ places: p, read, launcher, limits: { historyMs: 0, ...limits } })
+  const open = () => openNode({ systemDirs: [], places: p, read, launcher, limits: { historyMs: 0, ...limits } })
   const statusIs = () => JSON.parse(readFileSync(statusPath(p), "utf8")) as NodeStatus
   return { hub, p, open, minute, statusIs }
 }
@@ -276,6 +276,7 @@ const oneTool = () => {
   const dir = tempHome()
   program(join(dir, "git"), `echo x >>'${dir}/ran'; echo git version 2.43.0`)
   vi.stubEnv("PATH", dir)
+  vi.stubEnv("HOME", tempHome())
   return () => (existsSync(join(dir, "ran")) ? readFileSync(join(dir, "ran"), "utf8").length / 2 : 0)
 }
 describe("a node that tells its history", () => {
