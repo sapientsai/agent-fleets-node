@@ -42,6 +42,7 @@ vi.mock("../src/inventory", async (load) => {
     call("openInventory", 0)
     return {
       saw: () => call("saw", undefined),
+      sawClones: () => call("sawClones", undefined),
       runs: () => call("runs", undefined),
       toTell: () => call("toTell", None()),
       state: () =>
@@ -49,6 +50,8 @@ vi.mock("../src/inventory", async (load) => {
           kept: 0,
           changedAt: None<number>(),
           here: 0,
+          clones: 0,
+          clonesFault: None<string>(),
           off: None<string>(),
           notTold: None<string>(),
         }),
@@ -62,7 +65,7 @@ beforeEach(() => {
   bad.asked.splice(0)
 })
 
-const OF_INVENTORY = ["openInventory", "saw", "runs", "toTell", "stateOfIt", "closeIt"]
+const OF_INVENTORY = ["openInventory", "saw", "sawClones", "runs", "toTell", "stateOfIt", "closeIt"]
 describe("a history or an inventory that throws", () => {
   it.each(["open", "take", "state", "close", "epoch", "after", ...OF_INVENTORY])(
     "in `%s` costs no sync, no order and no stop",
@@ -71,7 +74,11 @@ describe("a history or an inventory that throws", () => {
       const hub = await fakeHub()
       const p = joined(places(), hub.url)
       writePolicy(p, { long: script("setInterval(() => {}, 1000)") })
-      const node = openNode({ places: p, read: (host) => Promise.resolve(reading(host)), limits: { tellMs: 0 } })
+      const node = openNode({
+        places: p,
+        read: (host) => Promise.resolve(reading(host)),
+        limits: { tellMs: 0, firstLookMs: 0, clonesMs: 0 },
+      })
       // Before any job, because it looks at the tools only while none runs.
       await node.sync()
       const [first, long] = [refresh(), jobOrder("long")]

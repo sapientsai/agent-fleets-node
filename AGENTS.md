@@ -11,7 +11,7 @@ This file guides coding agents, and people, who work in this repository.
 - `src/fixtures.ts` is made-up messages as plain data. It is published as `fleet-node/fixtures`.
 - `src/node.ts` is the node itself: it syncs, and takes and settles orders. `src/hub.ts` makes the requests.
 - `src/policy.ts` says what is allowed. `src/audit.ts` and `src/outbox.ts` keep what was done, and what the hub doesn't know yet.
-- `src/database.ts` opens a SQLite file. `src/store.ts` is `history.db`, with the samples that `src/history.ts` makes. `src/facts.ts` is `inventory.db`, with what is here now and each change, which `src/inventory.ts` works out from what `src/tools.ts` looked up. `src/find.ts` says where a tool is looked for, and which folders are passed over.
+- `src/database.ts` opens a SQLite file. `src/store.ts` is `history.db`, with the samples that `src/history.ts` makes. `src/facts.ts` is `inventory.db`, with what is here now and each change, which `src/inventory.ts` works out from what `src/tools.ts` looked up. `src/find.ts` says where a tool is looked for, and which folders are passed over. `src/clones.ts` looks for git clones, and `src/clone.ts` reads one with no `git`. What the hub may be told is the list `TOLD` in `src/inventory.ts`: a new kind is kept here unless it is added there.
 - `src/job.ts` runs a job or a command. `src/root.ts` asks `sudo` for the helper, whose text is in `src/helper.ts`.
 - `src/about.ts` is what the node tells of itself with each sync. `src/pointer.ts` reads `update.json`, and asks for a switch there.
 - `src/stage.ts` gets a new version, checks it and puts it in its folder. `src/version.ts` says which of two versions comes first.

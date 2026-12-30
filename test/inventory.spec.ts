@@ -494,6 +494,7 @@ describe("a node that keeps what the machine has", () => {
       kept: 0,
       changedAt: null,
       here: 0,
+      clones: { here: 0, why: null },
       off: "local.json is no good",
       notTold: null,
     })
@@ -659,7 +660,7 @@ describe("the changes that the hub is told", () => {
   })
   it("are always a list that the contract takes, whatever a later version left in the file", () => {
     const { keeper, store } = world()
-    const row = (i: number) => ({ at: i, kind: "later", name: `thing-${i}`, value: "1", there: true })
+    const row = (i: number) => ({ at: i, kind: "tool", name: `thing-${i}`, value: "1", there: true })
     store
       .add([
         { ...row(0), name: "/no/plain/name" },
@@ -667,6 +668,9 @@ describe("the changes that the hub is told", () => {
       ])
       .orThrow()
     keeper.runs("1.0.0", 1)
+    expect(told(keeper)).toHaveLength(1)
+    // Nor of a kind that is not on the list, though the contract would take it.
+    store.add([{ ...row(1), kind: "later" }]).orThrow()
     expect(told(keeper)).toHaveLength(1)
     store.add(Array.from({ length: 300 }, (_, i) => row(i + 2))).orThrow()
     expect(changesIn(told(keeper)).orThrow()).toHaveLength(MOST_CHANGES)

@@ -2,12 +2,12 @@
  * `local.json`: what this machine does of its own accord. Its owner writes it, and this program never does. It is apart from
  * `policy.json`, because 0.1.0 refuses that whole file for a key that it doesn't know, and an update can be rolled back to it.
  */
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 
 import { type Either, Left, Right } from "functype"
 
 import { jsonIn, type Places, readOwnIfThere } from "./files"
-import { isFullPath } from "./find"
+import { isFullPath, isShownPath } from "./find"
 
 export type Local = {
   readonly history: boolean
@@ -17,6 +17,9 @@ export type Local = {
   readonly toolDirs: ReadonlyArray<string>
   /** What is wrong with the others, each by its place. They turn nothing else off. */
   readonly toolDirFaults: ReadonlyArray<string>
+  /** Folders in which git clones are looked for, and what is wrong with the others. With none, nothing is looked for. */
+  readonly repoDirs: ReadonlyArray<string>
+  readonly repoDirFaults: ReadonlyArray<string>
   /** The rules, each still to be checked. */
   readonly heal: ReadonlyArray<unknown>
   /** Keys in the file that this version doesn't know: a newer one may, or the name is a mistake. */
@@ -28,22 +31,33 @@ const NO_FILE: Local = {
   inventory: true,
   toolDirs: [],
   toolDirFaults: [],
+  repoDirs: [],
+  repoDirFaults: [],
   heal: [],
   unknown: [],
 }
-const KEYS = ["localVersion", "history", "tools", "inventory", "toolDirs", "heal"]
-const MOST_TOOL_DIRS = 8
+const KEYS = ["localVersion", "history", "tools", "inventory", "toolDirs", "repoDirs", "heal"]
+const MOST_DIRS = 8
 const PLAIN = /^[A-Za-z][A-Za-z0-9-]{0,62}$/
 
-type Dirs = Pick<Local, "toolDirs" | "toolDirFaults">
-const dirsIn = (v: unknown): Dirs => {
-  if (!Array.isArray(v) || v.length > MOST_TOOL_DIRS)
-    return { toolDirs: [], toolDirFaults: [`toolDirs: it is not a list of at most ${MOST_TOOL_DIRS} folders`] }
+type Dirs = { readonly good: ReadonlyArray<string>; readonly faults: ReadonlyArray<string> }
+const dirsIn = (key: string, v: unknown, isGood: (d: unknown) => d is string): Dirs => {
+  if (!Array.isArray(v) || v.length > MOST_DIRS)
+    return { good: [], faults: [`${key}: it is not a list of at most ${MOST_DIRS} folders`] }
   const given: ReadonlyArray<unknown> = v
   return {
-    toolDirs: given.filter(isFullPath),
-    toolDirFaults: given.flatMap((d, i) => (isFullPath(d) ? [] : [`toolDirs[${i}]: it is not a full path`])),
+    good: given.filter(isGood),
+    faults: given.flatMap((d, i) => (isGood(d) ? [] : [`${key}[${i}]: it is not a full path`])),
   }
+}
+const toolDirsIn = (v: unknown): Pick<Local, "toolDirs" | "toolDirFaults"> => {
+  const { good, faults } = dirsIn("toolDirs", v, isFullPath)
+  return { toolDirs: good, toolDirFaults: faults }
+}
+const repoDirsIn = (v: unknown): Pick<Local, "repoDirs" | "repoDirFaults"> => {
+  const { good, faults } = dirsIn("repoDirs", v, isShownPath)
+  // Written in one way, so that what is in it can be told by its path.
+  return { repoDirs: good.map((d) => resolve(d)), repoDirFaults: faults }
 }
 export const localIn = (v: unknown): Either<Error, Local> => {
   if (typeof v !== "object" || v === null || !("localVersion" in v) || v.localVersion !== 1)
@@ -53,6 +67,7 @@ export const localIn = (v: unknown): Either<Error, Local> => {
     tools = true,
     inventory = true,
     toolDirs = [],
+    repoDirs = [],
     heal = [],
   } = v as Readonly<Record<string, unknown>>
   if (typeof history !== "boolean" || typeof tools !== "boolean" || typeof inventory !== "boolean")
@@ -62,7 +77,7 @@ export const localIn = (v: unknown): Either<Error, Local> => {
     .filter((k) => !KEYS.includes(k))
     // One that is no plain name could move a cursor, so it is not told.
     .map((k) => (PLAIN.test(k) ? k : "one that is no plain name"))
-  return Right({ history, tools, inventory, ...dirsIn(toolDirs), heal, unknown })
+  return Right({ history, tools, inventory, ...toolDirsIn(toolDirs), ...repoDirsIn(repoDirs), heal, unknown })
 }
 export const localPath = (places: Places): string => join(places.config, "local.json")
 export const loadLocal = (places: Places): Either<Error, Local> =>

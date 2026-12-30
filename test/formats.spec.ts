@@ -123,7 +123,14 @@ describe.each([
       ...(trial === null
         ? {
             ...{ history: { kept: 0, off: null, notTold: null }, heal: { off: null, rules: [] } },
-            inventory: { kept: 1, changedAt: expect.any(Number), here: 1, off: null, notTold: null },
+            inventory: {
+              kept: 1,
+              changedAt: expect.any(Number),
+              here: 1,
+              clones: { here: 0, why: null },
+              off: null,
+              notTold: null,
+            },
           }
         : {}),
     })

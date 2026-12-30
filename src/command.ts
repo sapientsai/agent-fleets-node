@@ -7,9 +7,10 @@ import { parseArgs } from "node:util"
 import { gpuReader, hostFor, nameHint, readerFor, take } from "fleet-collector"
 import { type Either, Left, List, None, Option, Right, Try } from "functype"
 
+import { repoDirFault } from "./clones"
 import { hubIn, loadConfig, saveConfig } from "./config"
 import { isHigh, JOIN_VERSION, joinAnswerIn, joinRequestIn } from "./contract"
-import { type Fact, type Item, readFacts, readItems } from "./facts"
+import { type Fact, type Item, readFacts, readItems, REPO } from "./facts"
 import { because, jsonIn, makeOwnDir, type Places, placesIn, readOwn } from "./files"
 import { toolDirFault } from "./find"
 import { folderFault } from "./folders"
@@ -28,6 +29,7 @@ const USAGE = `fleet-node join <hub-url> <token> [--host <name>]   join a hub, w
 fleet-node run                                     ask the hub every 10 seconds, until stopped
 fleet-node status                                  what this node may do, and how its last request went
 fleet-node inventory [--json]                      what this machine has, since when and where. It asks no hub
+                     [--kind <kind>]               only that kind: os, program, tool or repo
                      --changes [--since <days>]    each change of that, the newest first
 fleet-node install [--set-current]                 put this version and its launcher in ~/.local/lib/fleet-node
 fleet-node units --systemd | --launchd             print a file that keeps it running, and say where to save it
@@ -178,6 +180,15 @@ const inventoryLine = ({ inventory }: NodeStatus): string => {
     (why) => `${here}. Not told to the hub: ${why}`,
   )
 }
+const clonesLine = ({ inventory }: NodeStatus, isNamed: boolean): Option<string> =>
+  Option(inventory?.clones)
+    .filter(({ here }) => isNamed || here > 0)
+    .map(({ here, why }) =>
+      Option(why).fold(
+        () => `git clones here now: ${here}`,
+        (w) => `git clones here now: ${here}. The last look could not finish: ${w}`,
+      ),
+    )
 const healLines = ({ heal }: NodeStatus): ReadonlyArray<string> => {
   if (heal === undefined) return ["none yet"]
   if (heal.off !== null) return [`off: ${heal.off}`]
@@ -216,16 +227,23 @@ const status = (places: Places, out: Out): number => {
       out(`jobs      ${jobs.length === 0 ? "none" : jobs.map(([name]) => name).join(", ")}`)
     },
   )
-  loadLocal(places).fold(
+  const local = loadLocal(places)
+  local.fold(
     (e) => out(`local     nothing is done of its own accord: ${e.message}`),
-    ({ unknown, toolDirs, toolDirFaults }) => {
+    ({ unknown, toolDirs, toolDirFaults, repoDirs, repoDirFaults }) => {
       if (unknown.length > 0) out(`ignored   ${unknown.join(", ")} in local.json (this version doesn't know it)`)
-      const bad = toolDirs.flatMap((dir) =>
-        toolDirFault(dir)
-          .map((why) => `${dir}: ${why}`)
-          .toArray(),
-      )
-      toolDirFaults.concat(bad).forEach((why) => out(`ignored   in toolDirs of local.json: ${why}`))
+      const badIn = (dirs: ReadonlyArray<string>, faultOf: (dir: string) => Option<string>): ReadonlyArray<string> =>
+        dirs.flatMap((dir) =>
+          faultOf(dir)
+            .map((why) => `${dir}: ${why}`)
+            .toArray(),
+        )
+      toolDirFaults
+        .concat(badIn(toolDirs, toolDirFault))
+        .forEach((why) => out(`ignored   in toolDirs of local.json: ${why}`))
+      repoDirFaults
+        .concat(badIn(repoDirs, repoDirFault))
+        .forEach((why) => out(`ignored   in repoDirs of local.json: ${why}`))
     },
   )
   readOwn(statusPath(places), false)
@@ -238,6 +256,10 @@ const status = (places: Places, out: Out): number => {
         out(`orders    ${s.ordersOff === null ? "taken" : `not taken: ${s.ordersOff}`}`)
         out(`history   ${historyLine(s)}`)
         out(`inventory ${inventoryLine(s)}`)
+        clonesLine(
+          s,
+          local.toOption().exists((l) => l.repoDirs.length > 0),
+        ).forEach((line) => out(`clones    ${line}`))
         healLines(s).forEach((line) => out(`heal      ${line}`))
       },
     )
@@ -249,7 +271,12 @@ const status = (places: Places, out: Out): number => {
 }
 
 const DAY_MS = 24 * 60 * 60_000
-type Asked = { readonly isJson: boolean; readonly isChanges: boolean; readonly days: Option<number> }
+type Asked = {
+  readonly isJson: boolean
+  readonly isChanges: boolean
+  readonly days: Option<number>
+  readonly kind: Option<string>
+}
 /** In columns, each as wide as its longest. */
 const tableOf = (rows: ReadonlyArray<ReadonlyArray<string>>): string =>
   rows
@@ -260,37 +287,58 @@ const tableOf = (rows: ReadonlyArray<ReadonlyArray<string>>): string =>
         .trimEnd(),
     )
     .join("\n")
-const valueOf = ({ value, there }: Pick<Fact, "value" | "there">): string =>
-  there ? (value ?? "gave no version") : "went away"
+const valueOf = ({ kind, value, there }: Pick<Fact, "kind" | "value" | "there">): string =>
+  there ? (value ?? (kind === REPO ? "came" : "gave no version")) : "went away"
+/** With no sign in it that a terminal would act on. */
+const shown = (text: string): string => text.replace(/[\p{Cc}\p{Cf}]/gu, "?")
 const changesText = (facts: ReadonlyArray<Fact>, isJson: boolean): string => {
   if (isJson) return JSON.stringify({ inventoryVersion: 1, changes: facts }, null, 2)
-  return facts.length === 0 ? "no changes" : tableOf(facts.map((f) => [timeOf(f.at), f.kind, f.name, valueOf(f)]))
+  return facts.length === 0
+    ? "no changes"
+    : tableOf(facts.map((f) => [timeOf(f.at), f.kind, shown(f.name), valueOf(f)]))
 }
-const itemRow = ({ kind, name, value, detail, since, seenAt }: Item): ReadonlyArray<string> => [
-  ...[kind, name, valueOf({ value, there: true }), `since ${timeOf(since)}`],
+const seenText = (seenAt: Item["seenAt"]): string =>
   Option(seenAt).fold(
     () => "",
     (at) => `seen ${timeOf(at)}`,
-  ),
-  typeof detail.path === "string" ? detail.path.replace(/[\p{Cc}\p{Cf}]/gu, "?") : "",
+  )
+const STANDS: Readonly<Record<string, string>> = {
+  same: "same as its remote",
+  differs: "differs from its remote",
+  none: "no remote branch",
+}
+const cloneRow = ({ kind, name, value, detail, seenAt }: Item): ReadonlyArray<string> => [
+  ...[kind, shown(name), shown(value ?? "no branch")],
+  ...[STANDS[String(detail.upstream)] ?? "its remote is not known", seenText(seenAt)],
+]
+const itemRow = ({ kind, name, value, detail, since, seenAt }: Item): ReadonlyArray<string> => [
+  ...[kind, name, valueOf({ kind, value, there: true }), `since ${timeOf(since)}`],
+  seenText(seenAt),
+  typeof detail.path === "string" ? shown(detail.path) : "",
 ]
 const hereText = (items: ReadonlyArray<Item>, isJson: boolean): string => {
   if (isJson) {
     return JSON.stringify({ inventoryVersion: 1, here: items }, null, 2)
   }
-  return items.length === 0 ? "nothing is known yet" : tableOf(items.map(itemRow))
+  if (items.length === 0) return "nothing is known yet"
+  // Apart, or the long path of one clone would push the columns of all the rest to the right.
+  const [clones, others] = List(items).partition((i) => i.kind === REPO)
+  return [tableOf(others.map(itemRow).toArray()), tableOf(clones.map(cloneRow).toArray())]
+    .filter((table) => table !== "")
+    .join("\n")
 }
 /** From this machine's own file. It writes nothing. */
-const inventory = (places: Places, { isJson, isChanges, days }: Asked, out: Out): number => {
+const inventory = (places: Places, { isJson, isChanges, days, kind }: Asked, out: Out): number => {
   const from = days.map((d) => Date.now() - d * DAY_MS).getOrElse(() => 0)
+  const isAsked = (of: { readonly kind: string }): boolean => kind.isNone() || kind.contains(of.kind)
   const text = isChanges
     ? readFacts(places).map((facts) =>
         changesText(
-          facts.filter((f) => f.at >= from),
+          facts.filter((f) => f.at >= from && isAsked(f)),
           isJson,
         ),
       )
-    : readItems(places).map((items) => hereText(items, isJson))
+    : readItems(places).map((items) => hereText(items.filter(isAsked), isJson))
   return text.fold(
     (e) => fails(1, e.message),
     (said) => {
@@ -367,6 +415,7 @@ export const nodeCommand = async (
         json: { type: "boolean" },
         changes: { type: "boolean" },
         since: { type: "string" },
+        kind: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     }),
@@ -385,7 +434,7 @@ export const nodeCommand = async (
     (values.root === true && values.sudoers !== true) ||
     (values.node !== undefined && values.systemd !== true && values.launchd !== true) ||
     (values["set-current"] === true && command !== "install") ||
-    ((values.json === true || values.changes === true) && command !== "inventory") ||
+    ((values.json === true || values.changes === true || values.kind !== undefined) && command !== "inventory") ||
     (values.since !== undefined && values.changes !== true)
   if (isStray) return fails(2, `that is no command of this program\n${USAGE}`)
   if (command === "join") return joinHub(places, rest, Option(values.host), out)
@@ -399,7 +448,7 @@ export const nodeCommand = async (
     const isDays = values.since === undefined || /^[1-9]\d{0,4}$/.test(values.since)
     if (!isDays) return fails(2, "--since needs a whole number of days, from 1 to 99999")
     const asked = { isJson: values.json === true, isChanges: values.changes === true }
-    return inventory(places, { ...asked, days: Option(values.since).map(Number) }, out)
+    return inventory(places, { ...asked, days: Option(values.since).map(Number), kind: Option(values.kind) }, out)
   }
   if (command === "units") {
     const node = Option(values.node).getOrElse(() => nodePath(process.argv0, process.execPath))

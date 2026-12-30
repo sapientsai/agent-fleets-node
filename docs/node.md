@@ -147,6 +147,7 @@ Then start the node again. The release of the system is still told, because ther
 - **The hub is told the release of the system as well,** also with `"tools": false`.
 - **`inventory`** is on too when it is left out. It is about the dated changes, both keeping them here and telling the hub. With `false` the hub is still told what is here now, as `tools` says, and it may hold the changes that it was told before. 0.2.0 doesn't know this key. It passes over it, and its `status` names it.
 - **`toolDirs`** names at most 8 more folders to look for tools in, each by its full path. `~` is not one. One that isn't right is passed over, and `fleet-node status` names it. See below.
+- **`repoDirs`** names at most 8 folders to look for git clones in, each by its full path. Without it, none is looked for. See below.
 - **`heal`** is the list of rules by which the machine mends itself. See below.
 - **A key that isn't known is passed over,** and `fleet-node status` names it. A file that isn't right turns all of this off, and `status` says why.
 - **No fault in it stops a sync, an order or an update.** A hub that doesn't know the history is asked again in an hour, and after any other fault the node waits a minute. A `history.db` that is broken is thrown away and made again. When it can't be used, no history is kept until the node starts again, and `status` says why.
@@ -177,6 +178,7 @@ The node keeps an inventory of its own machine in `inventory.db`: what is here n
 
 ```bash
 fleet-node inventory                        # what is here now, since when, when last seen, and where a tool is
+fleet-node inventory --kind tool            # only that kind: os, program, tool or repo
 fleet-node inventory --changes              # each change, the newest first
 fleet-node inventory --changes --since 30   # only those of the last 30 days
 ```
@@ -196,6 +198,31 @@ With `--json`, each gives the same as JSON, with its times in milliseconds. The 
 - **A change that can't be written is tried again after the next look,** and `status` says why. The count that `status` gives can be one request behind.
 - **It is apart from the history.** A fault in one of the two files costs nothing of the other. An `inventory.db` that is broken or over 64 MB is thrown away and made again, and the changes in it are lost.
 - **A version on trial keeps no inventory,** as with the history. An older version leaves the file alone, so after a step back a later one goes on with it.
+
+### Git clones
+
+The node can also keep a list of the git clones on this machine: on which branch each is, and whether its commits are at its remote. **It is off until you name folders,** and then it is about what is in those only:
+
+```json
+{ "localVersion": 1, "repoDirs": ["/srv/work"] }
+```
+
+Start the node again after a change. `fleet-node inventory --kind repo` then shows each clone, and with `--json` all that is known of it.
+
+**Nothing of a clone ever leaves this machine:** no path, no branch, no remote, and not how many there are.
+
+**No `git` is run, and no file of your work is opened.** The config of a clone can name programs that `git` would run, also for no more than `git status`, and here that would happen unattended in every clone. So the node can't say whether a clone has changes that are not committed.
+
+- **What is read of a clone:** in its `.git`, the files `HEAD`, `config`, `packed-refs`, the refs of the branch, of its remote and of the stash, and the end of `logs/HEAD`. In a worktree, the `.git` file that says where these are. What can't be read, or is over 1 MB, is left out as `null`, and the clone is still in the list.
+- **What is kept,** with the folder and the branch: `remote`, the address of `origin` or else of the first remote; `head`, the commit that is checked out; `upstream`; `movedAt`, when that commit last changed here; `stash`, whether there is one; and `worktree`, whether it is one.
+- **A name and a password in the address of a remote are taken out** before it is kept, and so is what comes after a question mark. When it can't be told where a password ends, no address is kept.
+- **`upstream`** is `"same"` when the commit of the branch is that of its remote, `"differs"` when it is ahead, behind or both, and `"none"` when the branch follows no remote branch, or that is not here. It goes by the last fetch. The node fetches nothing.
+- **Where it looks:** in each folder that you name, and at most 4 folders down. It doesn't look inside a clone, in a folder whose name starts with a dot, or in `node_modules`, and it follows no link. A bare clone, with no `.git` in it, is not found.
+- **You must own the folder that you name,** and it can't be a link. A clone of another user is passed over. `fleet-node status` names an entry that isn't right.
+- **When:** a minute after the start, and then once an hour. It needs no hub. It doesn't run while a job or a command does, or while the version is on trial.
+- **How much:** one look ends after 20,000 folders, 1,000 clones or 20 seconds. `fleet-node status` then says which it was, and how many clones are here.
+- **Among the changes** are only that a clone came and that it went away, since a branch changes too often. It went away when two looks in a row didn't find it. A look that could not finish, or that could not read a folder that you named, doesn't count.
+- **To take them out again,** take the folder out of `repoDirs` and start the node. At its next look the clones that were in it go from the list, and the changes keep that they were there. While an entry of `repoDirs` isn't right, they stay. `"inventory": false` turns off the look too, and leaves the file as it is.
 
 ### Rules by which it mends itself
 
