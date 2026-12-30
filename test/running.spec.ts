@@ -12,7 +12,7 @@ import { openFacts, readFacts, readItems, RUNNING } from "../src/facts"
 import type { Places } from "../src/files"
 import { keeperIn } from "../src/inventory"
 import { localIn } from "../src/local"
-import { type NodeStatus, statusPath } from "../src/node"
+import { LIMITS, type NodeStatus, statusPath } from "../src/node"
 import { pointerPath } from "../src/pointer"
 import { byAgent, lookAtRunning, type Running, RUNNING_LIMITS, type RunningLook } from "../src/running"
 import { call, callWith, jobOrder, places, put, tempHome } from "./fixture"
@@ -190,6 +190,24 @@ describe("a look at the processes of Linux", () => {
     })
     expect(agentsOf(await lookIn(proc, { self: 100 }))).toEqual({ 202: "claude", 203: "claude", 300: "codex" })
   })
+  it("counts an agent once that started itself again, and not one that another started", async () => {
+    const proc = procWith({
+      // The script and the real program, one more below them, and one through a shell.
+      10: { cmd: ["node", "/a/codex.js"], cwd: "/srv/a", ticks: 100 },
+      11: { comm: "codex", parent: 10, cwd: "/srv/b", ticks: 200 },
+      12: { comm: "codex", parent: 11 },
+      13: { comm: "bash", parent: 12 },
+      14: { comm: "codex", parent: 13 },
+      20: { comm: "claude", parent: 10 },
+      // The one above it belongs to another user, so it is not in the list.
+      30: { comm: "gemini" },
+      31: { comm: "gemini", parent: 30 },
+    })
+    fs.theirs.push(join(proc, "30"))
+    const look = await lookIn(proc)
+    expect(agentsOf(look)).toEqual({ 10: "codex", 14: "codex", 20: "claude", 31: "gemini" })
+    expect(byAgent(look.found).find((a) => a.agent === "codex")).toMatchObject({ count: 2, folders: ["/srv/a"] })
+  })
   it("reads at most 4 kB of a line, and no line of one that its name gave away", async () => {
     const proc = procWith({
       10: { comm: "claude", cmd: ["claude", SECRET] },
@@ -233,6 +251,7 @@ describe("a look at the processes of Linux", () => {
 describe("the limits of a look", () => {
   it("are as the docs say", () => {
     expect(RUNNING_LIMITS).toEqual({ processes: 20_000, ms: 2000, psMs: 5000, psBytes: 4 * 1024 * 1024 })
+    expect([LIMITS.runningMs, LIMITS.firstLookMs]).toEqual([5 * 60_000, 60_000])
   })
   it("end the reading too, and not only the wait for it", async () => {
     const proc = procWith(Object.fromEntries(Array.from({ length: 300 }, (_, i) => [10 + i, {}])))
@@ -323,6 +342,16 @@ describe("a look at the processes of macOS", () => {
     ]
     expect(agentsOf(await macLook(psWith(said.join("\n")), { self: 100 }))).toEqual({ 103: "claude", 104: "codex" })
   })
+  it("counts an agent once that started itself again", async () => {
+    const said = [
+      line(10, "codex"),
+      line(11, "/a/codex", { parent: 10 }),
+      line(12, "sh", { parent: 11 }),
+      line(13, "codex", { parent: 12 }),
+      line(14, "claude", { parent: 10 }),
+    ]
+    expect(agentsOf(await macLook(psWith(said.join("\n"))))).toEqual({ 10: "codex", 13: "codex", 14: "claude" })
+  })
   it("says why it could not, with nothing of what `ps` said", async () => {
     const limits = { ...RUNNING_LIMITS, processes: 2 }
     const three = [line(10, "claude"), line(11, "x"), line(12, "claude")].join("\n")
@@ -408,7 +437,7 @@ const world = () => {
   return { p, store, keeper: keeperIn(store, warn) }
 }
 const one = (agent: string, pid: number, startedAt?: number, folder?: string): Running => ({
-  ...{ agent, pid, startedAt: Option(startedAt), folder: Option(folder) },
+  ...{ agent, pid, parent: 1, startedAt: Option(startedAt), folder: Option(folder) },
 })
 const saw = (at: number, found: ReadonlyArray<Running>, more: Partial<RunningLook> = {}): RunningLook => ({
   ...{ at, found, why: None(), isWhole: true, ...more },
