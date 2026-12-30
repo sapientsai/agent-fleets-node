@@ -4,27 +4,21 @@
  */
 import type { DatabaseSync } from "node:sqlite"
 
-import { type Either, None, Option, Try, type Wire } from "functype"
+import { type Either, None, Option, Try } from "functype"
 
+import type { Change } from "./contract"
 import { type DbFile, inOne, numberIn, openDb, readDb, whyOf } from "./database"
 import type { Places } from "./files"
 
 /** One change. The newest of a kind and name says how that is now. */
-export type Fact = Wire<{
-  /** When it was seen. */
-  readonly at: number
-  readonly kind: string
-  readonly name: string
-  /** Its version, or null when it gave none or went away. */
-  readonly value: string | null
-  /** False when it went away. */
-  readonly there: boolean
-}>
+export type Fact = Change
 /** How many are kept, and when the newest was seen. */
 export type FactCount = { readonly kept: number; readonly changedAt: Option<number> }
 export type Facts = {
   /** The newest of each kind and name. */
   readonly newest: () => Either<Error, ReadonlyArray<Fact>>
+  /** The last so many, and the newest of each other kind and name, the oldest first. None are of the kind that is left out. */
+  readonly last: (most: number, leftOut: Option<string>) => Either<Error, ReadonlyArray<Fact>>
   /** Adds all of these, and drops what is past the limit, or does neither. */
   readonly add: (facts: ReadonlyArray<Fact>) => Either<Error, void>
   readonly count: () => FactCount
@@ -42,6 +36,8 @@ const NEW = `
 const KEYS = "at, kind, name, value, there"
 /** The rows that say how things are now. They are never dropped. */
 const NEWEST = "SELECT max(seq) FROM fact GROUP BY kind, name"
+/** Counted without the kind that is left out, or its rows would push out those that are wanted. */
+const LAST = "SELECT seq FROM fact WHERE kind <> ? ORDER BY seq DESC LIMIT ?"
 
 const factIn = ({ at, kind, name, value, there }: Readonly<Record<string, unknown>>): Fact => ({
   ...{ at: Number(at), kind: String(kind), name: String(name), there: there !== 0 },
@@ -52,6 +48,14 @@ const factsOf = (db: DatabaseSync): Facts => ({
     Try(() => db.prepare(`SELECT ${KEYS} FROM fact WHERE seq IN (${NEWEST}) ORDER BY seq`).all().map(factIn)).toEither(
       whyOf,
     ),
+  last: (most, leftOut) =>
+    Try(() => {
+      const but = leftOut.getOrElse(() => "")
+      return db
+        .prepare(`SELECT ${KEYS} FROM fact WHERE kind <> ? AND (seq IN (${NEWEST}) OR seq IN (${LAST})) ORDER BY seq`)
+        .all(but, but, most)
+        .map(factIn)
+    }).toEither(whyOf),
   add: (facts) =>
     Try(() =>
       inOne(db, () => {

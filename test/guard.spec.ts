@@ -43,7 +43,9 @@ vi.mock("../src/inventory", async (load) => {
     return {
       saw: () => call("saw", undefined),
       runs: () => call("runs", undefined),
-      state: () => call("stateOfIt", { kept: 0, changedAt: None<number>(), off: None<string>() }),
+      toTell: () => call("toTell", None()),
+      state: () =>
+        call("stateOfIt", { kept: 0, changedAt: None<number>(), off: None<string>(), notTold: None<string>() }),
       close: () => call("closeIt", undefined),
     }
   }
@@ -54,7 +56,7 @@ beforeEach(() => {
   bad.asked.splice(0)
 })
 
-const OF_INVENTORY = ["openInventory", "saw", "runs", "stateOfIt", "closeIt"]
+const OF_INVENTORY = ["openInventory", "saw", "runs", "toTell", "stateOfIt", "closeIt"]
 describe("a history or an inventory that throws", () => {
   it.each(["open", "take", "state", "close", "epoch", "after", ...OF_INVENTORY])(
     "in `%s` costs no sync, no order and no stop",
@@ -75,6 +77,7 @@ describe("a history or an inventory that throws", () => {
         reading: "kept",
       })
       expect(hub.results.map((r) => [r.id, r.state])).toContainEqual([first.id, "done"])
+      if (OF_INVENTORY.includes(name)) expect(hub.histories.length).toBeGreaterThan(0)
       // The job that runs is still ended, and that is written down.
       await node.close()
       expect(readFileSync(`${p.state}/outbox.json`, "utf8")).toContain(long.id)

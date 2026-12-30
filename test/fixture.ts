@@ -149,6 +149,8 @@ export type FakeHub = {
   readonly histories: Array<HistoryRequest>
   /** For each epoch, how far this hub is. */
   readonly keptUpTo: Map<string, number>
+  /** False for a hub of before, which passes over the changes and says nothing of them. */
+  takesChanges: boolean
   /** What it says to one in place of that, while it is set: a status, an answer, or nothing at all with null. */
   onHistory: ((r: HistoryRequest) => unknown) | null
   readonly close: () => void
@@ -159,7 +161,8 @@ const tellHistory = (hub: FakeHub, r: HistoryRequest, res: ServerResponse): void
     const last = r.samples.at(-1) as Sample | undefined
     const upTo = Math.max(hub.keptUpTo.get(r.epoch) ?? 0, last?.seq ?? 0)
     hub.keptUpTo.set(r.epoch, upTo)
-    res.end(JSON.stringify({ historyVersion: 1, epoch: r.epoch, upTo }))
+    const kept = hub.takesChanges && Array.isArray(r.changes) ? { changes: "kept" } : {}
+    res.end(JSON.stringify({ historyVersion: 1, epoch: r.epoch, upTo, ...kept }))
     return
   }
   const said = hub.onHistory(r)
@@ -194,7 +197,7 @@ export const fakeHub = async (): Promise<FakeHub> => {
     orders: [],
     results: [],
     answer: null,
-    ...{ histories: [], keptUpTo: new Map(), onHistory: null },
+    ...{ histories: [], keptUpTo: new Map(), takesChanges: true, onHistory: null },
     close,
   }
   return hub

@@ -158,15 +158,19 @@ const timeOf = (at: number): string =>
   Try(() => new Date(at).toISOString().replace(/\.\d+Z$/, "Z")).getOrElse(() => "at a time that is no good")
 const inventoryLine = ({ inventory }: NodeStatus): string => {
   if (inventory === undefined) return "none yet"
-  const { kept, changedAt, off } = inventory
+  const { kept, changedAt, off, notTold } = inventory
   const last = Option(changedAt).fold(
     () => "",
     (at) => `, the last ${timeOf(at)}`,
   )
   const facts = `changes kept on this machine: ${kept}${last}`
-  return Option(off).fold(
+  const here = Option(off).fold(
     () => facts,
     (why) => (kept === 0 ? `off: ${why}` : `${facts}. Not all are: ${why}`),
+  )
+  return Option(notTold).fold(
+    () => here,
+    (why) => `${here}. Not told to the hub: ${why}`,
   )
 }
 const healLines = ({ heal }: NodeStatus): ReadonlyArray<string> => {

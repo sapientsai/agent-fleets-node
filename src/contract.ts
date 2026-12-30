@@ -42,7 +42,10 @@ export const RUN_COMMAND_MOST_MS = 10 * 60_000
 export const MOST_SAMPLES = 500
 export const MOST_TOOLS = 64
 export const MOST_RULES = 8
+/** The most changes of what a machine has that one request tells. */
+export const MOST_CHANGES = 200
 const MOST_OS_RELEASE = 64
+const MOST_CHANGE_VALUE = 64
 const MOST_REASON = 200
 const MOST_READING_ANSWER = 500
 const MOST_CAPABILITIES = 32
@@ -178,6 +181,21 @@ export type Inventory = Wire<{
   /** Null when the machine's owner turned it off. A version is null when the tool is there and gave none. */
   readonly tools: ReadonlyArray<{ readonly name: string; readonly version: string | null }> | null
 }>
+/**
+ * One change of what the machine has, as the node itself noted it. The newest of a kind and name says how that is now. The rule of
+ * `Inventory` holds here too.
+ */
+export type Change = Wire<{
+  /** When the node saw it. */
+  readonly at: number
+  /** Such as `os`, `program` or `tool`. A later node may tell of more. */
+  readonly kind: string
+  readonly name: string
+  /** Its version, or null when it gave none or went away. */
+  readonly value: string | null
+  /** False when it went away. */
+  readonly there: boolean
+}>
 /** How one rule by which the machine mends itself is doing. It never says what the rule runs. */
 export type HealState = Wire<{
   readonly name: string
@@ -199,6 +217,11 @@ export type HistoryRequest = {
   readonly inventory: unknown
   /** For `healIn`. Null when there is nothing new to say. */
   readonly heal: unknown
+  /**
+   * For `changesIn`: the newest changes, whole, to be put in place of what the hub held. Null when there is nothing new to say. An
+   * earlier node doesn't send it, and that says the same.
+   */
+  readonly changes?: unknown
 }
 export type HistoryAnswer = {
   readonly historyVersion: typeof HISTORY_VERSION
@@ -209,6 +232,11 @@ export type HistoryAnswer = {
    * is lower than before: a hub that crashed can be behind what it said.
    */
   readonly upTo: number
+  /**
+   * There when the request had a list of changes and the hub put it in place of what it held. Without it the node doesn't count
+   * them as told, so a hub of before is told again once it knows them.
+   */
+  readonly changes?: "kept"
 }
 export type JoinRequest = {
   readonly joinVersion: typeof JOIN_VERSION
@@ -381,20 +409,22 @@ const sampleKeys: Keys = {
   ...{ seq: checkIf((v) => Number.isSafeInteger(v) && (v as number) >= 1, "a whole number, 1 or more"), at: whole },
   ...{ cpu: orNull(share), ram: orNull(share), disk: orNull(share), gpu: orNull(share), vram: orNull(share) },
 }
+const plainLine = (most: number): Check =>
+  checkIf((v) => isLine(v, most) && /^[ -~]+$/.test(v), `one line of 1 to ${most} plain characters`)
 const toolKeys: Keys = {
   name: plainName,
   version: orNull(matches(/^[A-Za-z0-9.+-]{1,32}$/, "1 to 32 letters, digits, dots, pluses and dashes")),
 }
 const inventoryKeys: Keys = {
   at: whole,
-  osRelease: orNull(
-    checkIf(
-      (v) => isLine(v, MOST_OS_RELEASE) && /^[ -~]+$/.test(v),
-      `one line of 1 to ${MOST_OS_RELEASE} plain characters`,
-    ),
-  ),
+  osRelease: orNull(plainLine(MOST_OS_RELEASE)),
   tools: orNull(listOf(MOST_TOOLS, "tools", open(toolKeys))),
 }
+const changeKeys: Keys = {
+  ...{ at: whole, kind: plainName, name: plainName, value: orNull(plainLine(MOST_CHANGE_VALUE)) },
+  there: checkIf((v) => typeof v === "boolean", "true or false"),
+}
+const changesShape: Check = (v) => listOf(MOST_CHANGES, "changes", open(changeKeys))(v, "changes")
 const healKeys: Keys = {
   name: plainName,
   state: checkIf(
@@ -490,14 +520,18 @@ export const isNear = (contract: number): boolean => Math.abs(contract - CONTRAC
 /** Only the envelope. Each order still has to be checked. */
 export const syncAnswerIn = (v: unknown): Either<Error, SyncAnswer> =>
   checked<SyncAnswer>(open(syncAnswerKeys))(v).map(known(syncAnswerKeys))
-/** Only the envelope. Each sample, the inventory and the rules still have to be checked. */
+/** Only the envelope. Each sample, the inventory, the rules and the changes still have to be checked. */
 export const historyRequestIn = (v: unknown): Either<Error, HistoryRequest> =>
   checked<HistoryRequest>(open(historyRequestKeys), undefined, ["historyVersion", HISTORY_VERSION])(v).map(
-    known(historyRequestKeys),
+    known({ ...historyRequestKeys, changes: anything }),
   )
 export const historyAnswerIn = (v: unknown): Either<Error, HistoryAnswer> =>
   checked<HistoryAnswer>(open(historyAnswerKeys), undefined, ["historyVersion", HISTORY_VERSION])(v).map(
-    known(historyAnswerKeys),
+    ({ historyVersion, epoch, upTo: at, changes }) => ({
+      ...{ historyVersion, epoch, upTo: at },
+      // Any other word is as none, and the rest still counts.
+      ...(changes === "kept" ? { changes } : {}),
+    }),
   )
 export const sampleIn = (v: unknown): Either<Error, Sample> =>
   checked<Sample>(open(sampleKeys))(v).map(known(sampleKeys))
@@ -507,6 +541,9 @@ export const inventoryIn = (v: unknown): Either<Error, Inventory> =>
     .map((i) => ({ ...i, tools: i.tools === null ? null : i.tools.map(known(toolKeys)) }))
 export const healIn = (v: unknown): Either<Error, ReadonlyArray<HealState>> =>
   checked<ReadonlyArray<HealState>>(healShape)(v).map((rules) => rules.map(known(healKeys)))
+/** The oldest first, by the order in which the node noted them: its clock can have been set back between two. */
+export const changesIn = (v: unknown): Either<Error, ReadonlyArray<Change>> =>
+  checked<ReadonlyArray<Change>>(changesShape)(v).map((changes) => changes.map(known(changeKeys)))
 export const joinRequestIn = checked<JoinRequest>(joinRequestShape, undefined, ["joinVersion", JOIN_VERSION])
 export const joinAnswerIn = checked<JoinAnswer>(joinAnswerShape)
 /** The id of what may be a bad order or result, so that it can still be answered or told of. None when that is bad too. */
