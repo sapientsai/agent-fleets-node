@@ -43,6 +43,8 @@ vi.mock("../src/inventory", async (load) => {
     return {
       saw: () => call("saw", undefined),
       sawClones: () => call("sawClones", undefined),
+      sawSetup: () => call("sawSetup", undefined),
+      forgetSetup: () => call("forgetSetup", undefined),
       runs: () => call("runs", undefined),
       toTell: () => call("toTell", None()),
       state: () =>
@@ -52,6 +54,8 @@ vi.mock("../src/inventory", async (load) => {
           here: 0,
           clones: 0,
           clonesFault: None<string>(),
+          setup: 0,
+          setupFault: None<string>(),
           off: None<string>(),
           notTold: None<string>(),
         }),
@@ -65,7 +69,7 @@ beforeEach(() => {
   bad.asked.splice(0)
 })
 
-const OF_INVENTORY = ["openInventory", "saw", "sawClones", "runs", "toTell", "stateOfIt", "closeIt"]
+const OF_INVENTORY = ["openInventory", "saw", "sawClones", "sawSetup", "runs", "toTell", "stateOfIt", "closeIt"]
 describe("a history or an inventory that throws", () => {
   it.each(["open", "take", "state", "close", "epoch", "after", ...OF_INVENTORY])(
     "in `%s` costs no sync, no order and no stop",
@@ -81,6 +85,8 @@ describe("a history or an inventory that throws", () => {
       })
       // Before any job, because it looks at the tools only while none runs.
       await node.sync()
+      // Long enough for the looks that come one after the other.
+      await new Promise((done) => setTimeout(done, 50))
       const [first, long] = [refresh(), jobOrder("long")]
       hub.orders.push(first, long)
       await node.sync()

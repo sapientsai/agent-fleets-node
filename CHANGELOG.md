@@ -2,7 +2,9 @@
 
 ## Not released yet
 
-**After the update the node tells the hub two things that 0.3.0 did not.**
+**After the update the node looks at what your agent programs are set up with, unless you turn it off** with `"agentSetup": false` in `local.json`. It keeps the names of the rule files, skills, commands, subagents, plugins and tool servers of `claude` and `codex`, with a hash or a version. It keeps nothing of what is in those files, and all of it stays on the machine: the hub is told none of it. `docs/node.md` says what is read.
+
+**And it tells the hub two things that 0.3.0 did not.**
 
 1. **More tools, with their versions.** It looks for the agent programs `gemini`, `opencode` and `aider` too. And it finds tools in a user's own folders, such as `~/.local/bin`, which the short `PATH` of a service hid. `"tools": false` in `local.json` turns off all of the tools.
 2. **When each thing on its machine changed:** the release of the system, the tools, and its own version, each with the date that the node noted. `"inventory": false` turns it off, together with keeping them, and `"tools": false` leaves out the tools.
@@ -12,7 +14,9 @@
 - Added: `"toolDirs"` in `local.json` names up to 8 more folders to look for tools in. A folder that is not on the `PATH` is passed over when others can write to it. `docs/node.md` has the rules.
 - Added: `fleet-node status` tells how many things are here now.
 - Added: the node can keep a list of the git clones on its machine, each with its branch and whether its commits are at its remote. **It does nothing until you name folders** with `"repoDirs"` in `local.json`. It runs no `git`, and nothing of a clone is told to the hub. `docs/node.md` says what is read.
-- Added: `fleet-node inventory --kind <kind>` gives only that kind: `os`, `program`, `tool` or `repo`.
+- Added: `fleet-node inventory --kind <kind>` gives only that kind, such as `tool`, `repo` or `agent-skill`.
+- Added: `fleet-node status` tells how many of these are here, and why the last look could not finish.
+- Changed: when one look can't be written, `fleet-node status` goes on saying so until that look is written, also when another one was.
 - Changed: a tool that is asked for its version is told not to fetch anything: mise, rustup and corepack would do that for one that isn't there yet.
 
 - Added: `POST v1/history` has one more key, `changes`: the last 100 changes, and the newest of each thing that is not among those. A hub puts them in place of what it held. They are told after each start and after each change.

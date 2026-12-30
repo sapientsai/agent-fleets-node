@@ -28,7 +28,7 @@ export type Clone = Wire<{
 /** As `lstat` of `node:fs/promises`. A test gives its own. */
 export type LookAt = (path: string) => Promise<Stats>
 /** What a file says, None when it is not there, or why it can't be read. */
-type Read<T = string> = Either<Error, Option<T>>
+export type Read<T = string> = Either<Error, Option<T>>
 
 const MOST_BYTES = 1024 * 1024
 const LOG_END = 16 * 1024
@@ -39,8 +39,12 @@ const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const NO_GOOD = new Error("it is no good")
 
 export const isAbsent = (e: unknown): boolean => ["ENOENT", "ENOTDIR"].includes(codeOf(e as Error))
-const readWith = async (path: string, use: (file: FileHandle, size: number) => Promise<Read>): Promise<Read> => {
-  const readOpen = async (file: FileHandle): Promise<Read> => {
+export const readWith = async <T>(
+  path: string,
+  use: (file: FileHandle, size: number) => Promise<Read<T>>,
+  flags = FLAGS,
+): Promise<Read<T>> => {
+  const readOpen = async (file: FileHandle): Promise<Read<T>> => {
     try {
       const s = await file.stat()
       // A ref of which only the empty folder is left is in `packed-refs`.
@@ -50,7 +54,7 @@ const readWith = async (path: string, use: (file: FileHandle, size: number) => P
       await file.close()
     }
   }
-  return (await Try.fromPromise(open(path, FLAGS).then(readOpen))).fold<Read>(
+  return (await Try.fromPromise(open(path, flags).then(readOpen))).fold<Read<T>>(
     (e) => (isAbsent(e) ? Right(None()) : Left(because(e))),
     (read) => read,
   )

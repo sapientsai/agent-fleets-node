@@ -1,11 +1,12 @@
 /** Keeps what the machine has in `inventory.db`, as it is now and with the time of each change. A fault here is said, and stops nothing else. */
-import { type Either, List, Map, None, Option, Ref, Set, Try } from "functype"
+import { type Either, List, Map, None, Option, Ref, Set, Try, Tuple } from "functype"
 
 import type { Clone } from "./clone"
 import { type CloneLook, isIn } from "./clones"
 import { type Change, changesIn as goodChangesIn, type Inventory, MOST_CHANGES } from "./contract"
-import { type Fact, type Facts, keyOf, openFacts, REPO, type Sight } from "./facts"
+import { type Fact, type Facts, keyOf, openFacts, REPO, SETUP, type Sight } from "./facts"
 import { because, type Places } from "./files"
+import type { SetupLook } from "./setup"
 import { AGENTS, type Look } from "./tools"
 
 /** One look can miss a tool that is there, such as when the machine is busy and the tool is slow. */
@@ -16,6 +17,7 @@ const TOLD_OF_LAST = 100
 const TOLD: ReadonlyArray<string> = ["os", "program"]
 const TOLD_WITH_TOOLS: ReadonlyArray<string> = List(TOLD).add("tool").toArray()
 
+type Source = "tools" | "clones" | "setup"
 export type InventoryState = {
   readonly kept: number
   readonly changedAt: Option<number>
@@ -24,6 +26,9 @@ export type InventoryState = {
   /** How many of them are git clones, and why the last look for those could not finish. */
   readonly clones: number
   readonly clonesFault: Option<string>
+  /** The same of what the agent programs are set up with. */
+  readonly setup: number
+  readonly setupFault: Option<string>
   /** Why the last change is not kept, or why none are. */
   readonly off: Option<string>
   /** Why the hub is not told of the changes, when they can't be read. */
@@ -34,6 +39,10 @@ export type Keeper = {
   readonly saw: (look: Look) => void
   /** After a look for git clones. Those that are in none of `dirs` go at once, when it is sure that these are all that are named. */
   readonly sawClones: (look: CloneLook, dirs: ReadonlyArray<string>, isAllNamed: boolean) => void
+  /** After a look at what the agent programs are set up with. */
+  readonly sawSetup: (look: SetupLook) => void
+  /** Takes those out, since nobody looks any more. Their changes stay. */
+  readonly forgetSetup: () => void
   /** Which version of this program runs. */
   readonly runs: (version: string, at: number) => void
   /** What the hub is to be told of the changes, or None when there is nothing or it can't be read. */
@@ -42,6 +51,7 @@ export type Keeper = {
   readonly close: () => void
 }
 export const noInventory = (why: string): Keeper => ({
+  ...{ sawSetup: () => undefined, forgetSetup: () => undefined },
   ...{ saw: () => undefined, sawClones: () => undefined, runs: () => undefined, close: () => undefined },
   toTell: () => None(),
   state: () => ({
@@ -50,6 +60,8 @@ export const noInventory = (why: string): Keeper => ({
     here: 0,
     clones: 0,
     clonesFault: None(),
+    setup: 0,
+    setupFault: None(),
     off: Option(why),
     notTold: None(),
   }),
@@ -85,7 +97,8 @@ const programAt = (value: string, at: number): Sight => ({
 })
 
 export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => {
-  const fault = Ref(None<string>())
+  /** For each look, why what it found is not kept. Apart, or a good one would hide that another one can't be written. */
+  const faults = Ref(Map<Source, string>([]))
   const count = Ref(store.count())
   const notTold = Ref(None<string>())
   const isClosed = Ref(false)
@@ -94,9 +107,12 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
   const misses = Ref(Map<string, number>([]))
   const cloneMisses = Ref(Map<string, number>([]))
   const clonesFault = Ref(None<string>())
+  const setupFault = Ref(None<string>())
   /** The next one is tried again, since only what differs is written. */
-  const failed = (why: string): void => {
-    if (!fault.getAndSet(Option(why)).contains(why)) warn(`a change of what this machine has is not kept: ${why}`)
+  const failed = (source: Source, why: string): void => {
+    const before = faults.get().get(source)
+    faults.set(faults.get().add(Tuple([source, why])))
+    if (!before.contains(why)) warn(`a change of what this machine has is not kept: ${why}`)
   }
   type Changes = (newest: ReadonlyArray<Fact>) => List<Fact>
   const write = (seen: List<Sight>, changesFrom: Changes): Either<Error, void> =>
@@ -104,20 +120,22 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
       .newest()
       .map((newest) => changesIn(seen, newest).concat(changesFrom(newest)))
       .flatMap((changes) => store.add(changes.toArray(), seen.toArray()))
-  const note = (seen: List<Sight>, changesFrom: Changes = () => List([])): void => {
+  const doing = (source: Source, work: () => Either<Error, void>): void => {
     // A look can end just after the stop, and that is nobody's fault.
     if (isClosed.get()) return
-    Try(() => write(seen, changesFrom))
+    Try(work)
       .toEither((e) => new Error(`it broke (${because(e).message})`))
       .flatMap((written) => written)
       .fold(
-        (e) => failed(`inventory.db: ${e.message}`),
+        (e) => failed(source, `inventory.db: ${e.message}`),
         () => {
-          fault.set(None())
+          faults.set(faults.get().remove(source))
           count.set(store.count())
         },
       )
   }
+  const note = (source: Source, seen: List<Sight>, changesFrom: Changes = () => List([])): void =>
+    doing(source, () => write(seen, changesFrom))
   /** Those that this look missed once too often. With the tools turned off nobody looked, so none is missed. */
   const goneIn = ({ at, tools }: Inventory, newest: ReadonlyArray<Fact>): List<Fact> => {
     if (tools === null) return List([])
@@ -156,6 +174,14 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
       .concat(isAllNamed ? others : List([]))
       .map((n) => ({ ...n, at, value: null, there: false }))
   }
+  /** One that is not in a part that was read whole is gone. There is no second look, since a file is there or it isn't. */
+  const setupGone = ({ at, found, whole }: SetupLook, newest: ReadonlyArray<Fact>): List<Fact> => {
+    const there = Set(found.map(keyOf))
+    return List(newest)
+      .filter((n) => n.there && !there.has(keyOf(n)))
+      .filter((n) => whole.some(({ agent, kind }) => n.kind === kind && n.name.startsWith(`${agent}/`)))
+      .map((n) => ({ ...n, at, value: null, there: false }))
+  }
   const cantTell = (why: string): Option<ReadonlyArray<Change>> => {
     if (!notTold.getAndSet(Option(why)).contains(why))
       warn(`the hub is not told of the changes of what this machine has: ${why}`)
@@ -181,6 +207,7 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
     // This program is there too, as long as it looks.
     saw: (look) =>
       note(
+        "tools",
         seenIn(look).concat(
           running
             .get()
@@ -191,13 +218,31 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
       ),
     sawClones: (look, dirs, isAllNamed) => {
       clonesFault.set(look.why)
-      note(List(look.found.map((c) => cloneAt(look.at, c))), (newest) => clonesGone(look, dirs, isAllNamed, newest))
+      note("clones", List(look.found.map((c) => cloneAt(look.at, c))), (newest) =>
+        clonesGone(look, dirs, isAllNamed, newest),
+      )
     },
+    sawSetup: (look) => {
+      setupFault.set(look.why)
+      const seen = look.found.map(({ kind, name, value, detail }): Sight => ({
+        ...{ at: look.at, kind, name, value: value.orNull(), there: true, now: value, detail },
+      }))
+      note("setup", List(seen), (newest) => setupGone(look, newest))
+    },
+    forgetSetup: () => doing("setup", () => store.forget(SETUP)),
     runs: (value, at) => {
       running.set(Option(value))
-      note(List([programAt(value, at)]))
+      note("tools", List([programAt(value, at)]))
     },
-    state: () => ({ ...count.get(), clonesFault: clonesFault.get(), off: fault.get(), notTold: notTold.get() }),
+    state: () => ({
+      ...{ ...count.get(), clonesFault: clonesFault.get(), setupFault: setupFault.get() },
+      off: faults
+        .get()
+        .toList()
+        .headOption()
+        .map(([, why]) => why),
+      notTold: notTold.get(),
+    }),
     close: () => {
       isClosed.set(true)
       store.close()

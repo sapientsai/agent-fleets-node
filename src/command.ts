@@ -5,20 +5,20 @@ import { isAbsolute } from "node:path"
 import { parseArgs } from "node:util"
 
 import { gpuReader, hostFor, nameHint, readerFor, take } from "fleet-collector"
-import { type Either, Left, List, None, Option, Right, Try } from "functype"
+import { type Either, Left, List, None, Option, Right, Try, type Wire } from "functype"
 
 import { repoDirFault } from "./clones"
 import { hubIn, loadConfig, saveConfig } from "./config"
 import { isHigh, JOIN_VERSION, joinAnswerIn, joinRequestIn } from "./contract"
-import { type Fact, type Item, readFacts, readItems, REPO } from "./facts"
+import { AGENT_PLUGIN, AGENT_SERVER, type Fact, type Item, readFacts, readItems, REPO, SETUP } from "./facts"
 import { because, jsonIn, makeOwnDir, type Places, placesIn, readOwn } from "./files"
-import { toolDirFault } from "./find"
+import { shown, toolDirFault } from "./find"
 import { folderFault } from "./folders"
 import { HELPER_HINTS, helperText, sudoersHints, sudoersText } from "./helper"
 import { ask } from "./hub"
 import { install, launcherPath } from "./install"
 import { HEALTHY, LAUNCHER_ENV, nodePath, SETTLED } from "./launcher"
-import { loadLocal } from "./local"
+import { loadLocal, type Local } from "./local"
 import { log } from "./log"
 import { type NodeStatus, runNode, statusPath } from "./node"
 import { loadOutbox } from "./outbox"
@@ -29,7 +29,8 @@ const USAGE = `fleet-node join <hub-url> <token> [--host <name>]   join a hub, w
 fleet-node run                                     ask the hub every 10 seconds, until stopped
 fleet-node status                                  what this node may do, and how its last request went
 fleet-node inventory [--json]                      what this machine has, since when and where. It asks no hub
-                     [--kind <kind>]               only that kind: os, program, tool or repo
+                     [--kind <kind>]               only that kind: os, program, tool, repo, agent-rule,
+                                                   agent-skill, agent-command, agent-subagent, agent-plugin or agent-server
                      --changes [--since <days>]    each change of that, the newest first
 fleet-node install [--set-current]                 put this version and its launcher in ~/.local/lib/fleet-node
 fleet-node units --systemd | --launchd             print a file that keeps it running, and say where to save it
@@ -180,13 +181,15 @@ const inventoryLine = ({ inventory }: NodeStatus): string => {
     (why) => `${here}. Not told to the hub: ${why}`,
   )
 }
-const clonesLine = ({ inventory }: NodeStatus, isNamed: boolean): Option<string> =>
-  Option(inventory?.clones)
-    .filter(({ here }) => isNamed || here > 0)
+type Looked = Wire<{ readonly here: number; readonly why: string | null }>
+/** Nothing when nobody looks and none are here. */
+const lookedLine = (what: string, looked: Option<Looked>, isOn: boolean): Option<string> =>
+  looked
+    .filter(({ here }) => isOn || here > 0)
     .map(({ here, why }) =>
       Option(why).fold(
-        () => `git clones here now: ${here}`,
-        (w) => `git clones here now: ${here}. The last look could not finish: ${w}`,
+        () => `${what} here now: ${here}`,
+        (w) => `${what} here now: ${here}. The last look could not finish: ${w}`,
       ),
     )
 const healLines = ({ heal }: NodeStatus): ReadonlyArray<string> => {
@@ -256,10 +259,17 @@ const status = (places: Places, out: Out): number => {
         out(`orders    ${s.ordersOff === null ? "taken" : `not taken: ${s.ordersOff}`}`)
         out(`history   ${historyLine(s)}`)
         out(`inventory ${inventoryLine(s)}`)
-        clonesLine(
-          s,
-          local.toOption().exists((l) => l.repoDirs.length > 0),
+        const isOn = (of: (l: Local) => boolean): boolean => local.toOption().exists((l) => l.inventory && of(l))
+        lookedLine(
+          "git clones",
+          Option(s.inventory?.clones),
+          isOn((l) => l.repoDirs.length > 0),
         ).forEach((line) => out(`clones    ${line}`))
+        lookedLine(
+          "rule files, skills and the like of agent programs",
+          Option(s.inventory?.agentSetup),
+          isOn((l) => l.agentSetup),
+        ).forEach((line) => out(`agents    ${line}`))
         healLines(s).forEach((line) => out(`heal      ${line}`))
       },
     )
@@ -287,15 +297,18 @@ const tableOf = (rows: ReadonlyArray<ReadonlyArray<string>>): string =>
         .trimEnd(),
     )
     .join("\n")
+/** What stands there for a thing that has no value, by its kind. */
+const NO_VALUE: Readonly<Partial<Record<string, string>>> = {
+  ...Object.fromEntries(SETUP.map((kind) => [kind, "over 1 MB"])),
+  ...{ [REPO]: "came", [AGENT_SERVER]: "came", [AGENT_PLUGIN]: "no version" },
+}
 const valueOf = ({ kind, value, there }: Pick<Fact, "kind" | "value" | "there">): string =>
-  there ? (value ?? (kind === REPO ? "came" : "gave no version")) : "went away"
-/** With no sign in it that a terminal would act on. */
-const shown = (text: string): string => text.replace(/[\p{Cc}\p{Cf}]/gu, "?")
+  there ? (value ?? NO_VALUE[kind] ?? "gave no version") : "went away"
 const changesText = (facts: ReadonlyArray<Fact>, isJson: boolean): string => {
   if (isJson) return JSON.stringify({ inventoryVersion: 1, changes: facts }, null, 2)
   return facts.length === 0
     ? "no changes"
-    : tableOf(facts.map((f) => [timeOf(f.at), f.kind, shown(f.name), valueOf(f)]))
+    : tableOf(facts.map((f) => [timeOf(f.at), f.kind, shown(f.name), shown(valueOf(f))]))
 }
 const seenText = (seenAt: Item["seenAt"]): string =>
   Option(seenAt).fold(
@@ -311,6 +324,16 @@ const cloneRow = ({ kind, name, value, detail, seenAt }: Item): ReadonlyArray<st
   ...[kind, shown(name), shown(value ?? "no branch")],
   ...[STANDS[String(detail.upstream)] ?? "its remote is not known", seenText(seenAt)],
 ]
+/** The type of a tool server stands where another thing has its value. */
+const setupRow = ({ kind, name, value, detail, since, seenAt }: Item): ReadonlyArray<string> => [
+  ...[kind, shown(name)],
+  kind === AGENT_SERVER
+    ? typeof detail.type === "string"
+      ? shown(detail.type)
+      : "of no known type"
+    : shown(valueOf({ kind, value, there: true })),
+  ...[`since ${timeOf(since)}`, seenText(seenAt), detail.enabled === false ? "turned off" : ""],
+]
 const itemRow = ({ kind, name, value, detail, since, seenAt }: Item): ReadonlyArray<string> => [
   ...[kind, name, valueOf({ kind, value, there: true }), `since ${timeOf(since)}`],
   seenText(seenAt),
@@ -321,9 +344,11 @@ const hereText = (items: ReadonlyArray<Item>, isJson: boolean): string => {
     return JSON.stringify({ inventoryVersion: 1, here: items }, null, 2)
   }
   if (items.length === 0) return "nothing is known yet"
-  // Apart, or the long path of one clone would push the columns of all the rest to the right.
-  const [clones, others] = List(items).partition((i) => i.kind === REPO)
-  return [tableOf(others.map(itemRow).toArray()), tableOf(clones.map(cloneRow).toArray())]
+  // Apart, or the long name of one would push the columns of all the rest to the right.
+  const [clones, rest] = List(items).partition((i) => i.kind === REPO)
+  const [setup, others] = rest.partition((i) => SETUP.includes(i.kind))
+  return [others.map(itemRow), setup.map(setupRow), clones.map(cloneRow)]
+    .map((rows) => tableOf(rows.toArray()))
     .filter((table) => table !== "")
     .join("\n")
 }
