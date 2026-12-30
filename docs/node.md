@@ -34,6 +34,13 @@ With each request the node sends its last reading of the hardware, the results t
 - which helper is there, if any, which one this version would install, and whether an update of `fleet-node` is under way,
 - which actions it can do. An update of `fleet-node` is one only when the launcher started it. What it **may** do is in `policy.json`, and the hub is not told that.
 
+Once a minute at most, and only when there is something new, it also sends these with `POST v1/history`. `local.json` turns them off, but for the release of the system and the rules:
+
+- how busy the machine was in each minute,
+- the release of the system, and which tools are here with their versions,
+- when each of those changed, and when the version of `fleet-node` did, as this machine noted it. 0.3.0 doesn't send this,
+- how each rule is doing by which the machine mends itself.
+
 ## Keep it running
 
 First put the program where nothing else will move or empty it:
@@ -120,14 +127,14 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 
 **Without this file, 0.2.0 does three things by itself that 0.1.0 did not.** It keeps a history of how busy this machine is, on this machine. It tells the hub that history. And it tells the hub the release of the system, and which of 16 tools are here with their versions. It mends nothing until you write a rule.
 
-**Later versions also keep an inventory,** on this machine only. See below.
+**From 0.3.0 the node also keeps an inventory,** on this machine. **After 0.3.0 it also tells the hub the changes in it,** each with its date. See below.
 
-| To turn off                                 | Write                                                     |
-| ------------------------------------------- | --------------------------------------------------------- |
-| The history, both keeping it and telling it | `{ "localVersion": 1, "history": false }`                 |
-| Asking for the tools, and telling them      | `{ "localVersion": 1, "tools": false }`                   |
-| Both                                        | `{ "localVersion": 1, "history": false, "tools": false }` |
-| Keeping the inventory on this machine       | `{ "localVersion": 1, "inventory": false }`               |
+| To turn off                                            | Write                                                     |
+| ------------------------------------------------------ | --------------------------------------------------------- |
+| The history, both keeping it and telling it            | `{ "localVersion": 1, "history": false }`                 |
+| Asking for the tools, and telling them                 | `{ "localVersion": 1, "tools": false }`                   |
+| Both                                                   | `{ "localVersion": 1, "history": false, "tools": false }` |
+| The inventory, both keeping it and telling its changes | `{ "localVersion": 1, "inventory": false }`               |
 
 Then start the node again. The release of the system is still told, because there is no switch for it. The load that the hub was told before stays there, and `history.db` stays on this machine until you delete it.
 
@@ -137,7 +144,7 @@ Then start the node again. The release of the system is still told, because ther
 - **Asking a tool for its version can make that tool write in the home of the node's user.** `rustc` under rustup does, for one. `"tools": false` turns the asking off.
 - **A tool counts only when that ends with exit code 0.** So one that isn't on the `PATH` of the service is not told, and a folder that pins another version may use another than the one that is told.
 - **The hub is told the release of the system as well,** also with `"tools": false`.
-- **`inventory`** is on too when it is left out. It is only about what is kept here: the hub is still told what `tools` says. 0.2.0 doesn't know this key. It passes over it, and its `status` names it.
+- **`inventory`** is on too when it is left out. It is about the dated changes, both keeping them here and telling the hub. With `false` the hub is still told what is here now, as `tools` says, and it may hold the changes that it was told before. 0.2.0 doesn't know this key. It passes over it, and its `status` names it.
 - **`heal`** is the list of rules by which the machine mends itself. See below.
 - **A key that isn't known is passed over,** and `fleet-node status` names it. A file that isn't right turns all of this off, and `status` says why.
 - **No fault in it stops a sync, an order or an update.** A hub that doesn't know the history is asked again in an hour, and after any other fault the node waits a minute. A `history.db` that is broken is thrown away and made again. When it can't be used, no history is kept until the node starts again, and `status` says why.
@@ -161,7 +168,9 @@ With `--json`, each gives the same as JSON, with its times in milliseconds. The 
 - **A tool went away when two looks in a row didn't find it.** One look can miss a tool, such as on a busy machine. The count starts anew with the node.
 - **With `"tools": false`** nothing is written about tools, also not that one went away. Those that were seen before stay in the list as they were.
 - **At most 10,000 changes are kept.** The oldest go first, but never the newest of a thing.
-- **The hub is not told of the changes.** It is told what is there now, as before.
+- **The hub is told the changes too,** with the dates that this machine noted, after each start and after each change. They go with the history, so a hub that is away hears of them later. Each time it gets the last 100, and the newest of each thing that is not among those, to put in place of what it held.
+- **A hub that kept the changes answers `"changes": "kept"`,** beside `upTo`. After any other good answer the node doesn't count them as told: it tries them again in an hour, and `status` says that the hub doesn't take them. All the rest is told as before. So a hub that is updated later gets them within the hour or so, with no restart of the node.
+- **What the hub is not told:** a change of a tool with `"tools": false`, also not one from before, and no change at all with `"inventory": false`. When the changes can't be read, the hub is told all the rest, and `status` says why.
 - **A change that can't be written is tried again after the next look,** and `status` says why. The count that `status` gives can be one request behind.
 - **It is apart from the history.** A fault in one of the two files costs nothing of the other. An `inventory.db` that is broken or over 64 MB is thrown away and made again, and the changes in it are lost.
 - **A version on trial keeps no inventory,** as with the history. An older version leaves the file alone, so after a step back a later one goes on with it.

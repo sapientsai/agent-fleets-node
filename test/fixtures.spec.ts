@@ -8,6 +8,7 @@ import {
   batchBytes,
   batchChallenge,
   batchIn,
+  changesIn,
   healIn,
   historyAnswerIn,
   historyRequestIn,
@@ -65,18 +66,25 @@ describe("the fixtures", () => {
     ).toBe(true)
   })
   it.each(historyRequests)("have the bytes of a history, and what is good in it: $name", ({ bytes, ...good }) => {
-    const { epoch, samples, inventory, heal } = historyRequestIn(JSON.parse(bytes)).orThrow()
+    const { epoch, samples, inventory, heal, changes = null } = historyRequestIn(JSON.parse(bytes)).orThrow()
     expect({
       ...{ name: good.name, epoch, samples: samples.flatMap((s) => sampleIn(s).toOption().toArray()) },
       inventory: inventory === null ? null : inventoryIn(inventory).orThrow(),
       heal: heal === null ? null : healIn(heal).orThrow(),
+      changes: changes === null ? null : changesIn(changes).orThrow(),
     }).toEqual(good)
   })
-  it("have bytes of a history as a node of this version writes them, but for a bad one and a later one", () => {
-    const asWritten = historyRequests.filter(({ bytes, epoch, samples, inventory, heal }) => {
+  it("have bytes of a history as a node writes them, of before the changes and of now", () => {
+    const names = (of: typeof historyRequests) => of.map((h) => h.name)
+    const before = historyRequests.filter(({ bytes, epoch, samples, inventory, heal }) => {
       return JSON.stringify({ historyVersion: 1, epoch, samples, inventory, heal }) === bytes
     })
-    expect(asWritten.map((h) => h.name)).toEqual(historyRequests.slice(0, 3).map((h) => h.name))
+    expect(names(before)).toEqual(names(historyRequests.slice(0, 3)))
+    const now = historyRequests.filter(({ bytes, epoch, samples, inventory, heal, changes }) => {
+      return JSON.stringify({ historyVersion: 1, epoch, samples, inventory, heal, changes }) === bytes
+    })
+    expect(names(now)).toEqual(names(historyRequests.slice(5)))
+    expect(now.map((h) => h.changes?.length)).toEqual([5, undefined])
   })
   it.each(historyAnswers)("have the bytes of an answer to a history: $name", ({ bytes, answer }) => {
     expect(historyAnswerIn(JSON.parse(bytes)).orThrow()).toEqual(answer)

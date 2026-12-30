@@ -8,7 +8,7 @@ import { None, Option } from "functype"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { PROGRAM_VERSION } from "../src/about"
-import type { Inventory } from "../src/contract"
+import { type Change, changesIn, type HistoryRequest, type Inventory, MOST_CHANGES } from "../src/contract"
 import type { Places } from "../src/files"
 import { dbPath } from "../src/database"
 import { type Fact, MOST_FACTS, openFacts, readFacts } from "../src/facts"
@@ -254,6 +254,9 @@ const node = async (launcher = None<number>(), local = `{"localVersion":1,"tools
     openNode({ places: p, read, launcher, limits: { tellMs: 0, ...limits } })
   return { hub, p, open }
 }
+/** The changes of each request that told some. */
+const toldIn = (histories: ReadonlyArray<HistoryRequest>) =>
+  histories.flatMap(({ changes }) => (changes === null ? [] : [changes as ReadonlyArray<Change>]))
 /** Only the tools of this folder are on the PATH. */
 const toolFolder = () => {
   const dir = tempHome()
@@ -311,7 +314,7 @@ describe("a node that keeps what the machine has", () => {
     await n.sync()
     await n.close()
     expect(existsSync(w.p.data)).toBe(false)
-    expect(statusIn(w.p).inventory).toEqual({ kept: 0, changedAt: null, off: "local.json is no good" })
+    expect(statusIn(w.p).inventory).toEqual({ kept: 0, changedAt: null, off: "local.json is no good", notTold: null })
   })
   it("looks at itself a minute after its start when no hub answers, then every 6 hours, and tells it later", async () => {
     const dir = toolFolder()
@@ -347,7 +350,7 @@ describe("a node that keeps what the machine has", () => {
       clock.mockRestore()
     }
   })
-  it("writes a tool that comes, changes and goes, and tells the hub only what it did before", async () => {
+  it("writes a tool that comes, changes and goes, and tells the hub each change with its date", async () => {
     const dir = toolFolder()
     const w = await node(None(), `{"localVersion":1}`)
     const n = w.open()
@@ -362,10 +365,20 @@ describe("a node that keeps what the machine has", () => {
     await until(["2.1", "2.2"])
     rmSync(join(dir, "git"))
     await until(["2.1", "2.2", "gone"])
+    await vi.waitFor(async () => {
+      await n.sync()
+      expect(toldIn(w.hub.histories).at(-1)?.at(-1)).toMatchObject({ name: "git", there: false })
+    })
     expect((await call(w.p, "inventory")).out).not.toContain("git")
     await n.close()
+    // Both the inventory of now and the changes, each time that there was something new.
+    const told = toldIn(w.hub.histories)
+    expect(told.map((t) => t.filter((c) => c.name === "git").map((c) => c.value))).toEqual(
+      expect.arrayContaining([["2.1"], ["2.1", "2.2"], ["2.1", "2.2", null]]),
+    )
+    expect(told.at(-1)).toEqual(readFacts(w.p).orThrow().toReversed())
     for (const r of w.hub.histories) {
-      expect(Object.keys(r).toSorted()).toEqual(["epoch", "heal", "historyVersion", "inventory", "samples"])
+      expect(Object.keys(r).toSorted()).toEqual(["changes", "epoch", "heal", "historyVersion", "inventory", "samples"])
       if (r.inventory !== null) expect(Object.keys(r.inventory as object)).toEqual(["at", "osRelease", "tools"])
     }
     expect(Object.keys(w.hub.seen[0]!.body).toSorted()).toEqual(["node", "reading", "results", "syncVersion"])
@@ -416,6 +429,169 @@ describe("a node that keeps what the machine has", () => {
     expect((await call(w.p, "status")).out).toMatch(
       /^inventory changes kept on this machine: 1, the last \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/m,
     )
+  })
+})
+
+describe("the changes that the hub is told", () => {
+  const told = (k: ReturnType<typeof world>["keeper"], hasTools = true) => k.toTell(hasTools).orNull()
+  it("are all of them, the oldest first, or those that are not of a tool when the tools are turned off", () => {
+    const { p, keeper, store } = world()
+    expect(told(keeper)).toBeNull()
+    keeper.runs("1.0.0", T)
+    keeper.saw(look(T + 1, { git: "2.1", uv: null }))
+    // The clock was set back.
+    keeper.saw(look(5, { git: "2.2", uv: null }))
+    expect(told(keeper)).toEqual(readFacts(p).orThrow().toReversed())
+    expect(told(keeper)?.map((c) => [c.at, c.name])).toEqual([
+      [T, "fleet-node"],
+      [T + 1, "release"],
+      [T + 1, "git"],
+      [T + 1, "uv"],
+      [5, "git"],
+    ])
+    expect(told(keeper, false)?.map((c) => c.name)).toEqual(["fleet-node", "release"])
+    store.close()
+  })
+  it("are the last 100, and the newest of each other thing", () => {
+    const { keeper, store } = world()
+    keeper.saw(look(1, { uv: "0.9", git: "1" }))
+    keeper.saw(look(2, { uv: null, git: "1" }))
+    for (let i = 3; i < 153; i++) keeper.runs(`1.0.${i}`, i)
+    const all = told(keeper)!
+    expect(all.slice(0, 4).map((c) => [c.at, c.name])).toEqual([
+      [1, "release"],
+      [1, "git"],
+      [2, "uv"],
+      [53, "fleet-node"],
+    ])
+    expect([all.length, all.at(-1)?.value]).toEqual([103, "1.0.152"])
+    // Rows of tools don't take the place of the others.
+    for (let i = 200; i < 320; i++) keeper.saw(look(i, { uv: null, git: `${i}` }))
+    expect(told(keeper, false)).toHaveLength(101)
+    expect(
+      told(keeper)
+        ?.map((c) => c.name)
+        .slice(0, 4),
+    ).toEqual(["release", "uv", "fleet-node", "git"])
+    store.close()
+  })
+  it("are always a list that the contract takes, whatever a later version left in the file", () => {
+    const { keeper, store } = world()
+    const row = (i: number) => ({ at: i, kind: "later", name: `thing-${i}`, value: "1", there: true })
+    store
+      .add([
+        { ...row(0), name: "/no/plain/name" },
+        { ...row(0), value: "x".repeat(65) },
+      ])
+      .orThrow()
+    keeper.runs("1.0.0", 1)
+    expect(told(keeper)).toHaveLength(1)
+    store.add(Array.from({ length: 300 }, (_, i) => row(i + 2))).orThrow()
+    expect(changesIn(told(keeper)).orThrow()).toHaveLength(MOST_CHANGES)
+    expect(told(keeper)?.at(-1)?.name).toBe("thing-301")
+    store.close()
+  })
+  it("are not told when they can't be read, and why is said once", () => {
+    const { p, keeper, store, warn } = world()
+    keeper.runs("1.0.0", T)
+    withDb(factsPath(p), (db) => db.exec("ALTER TABLE fact RENAME TO other"))
+    expect([told(keeper), told(keeper)]).toEqual([null, null])
+    expect(keeper.state().notTold.orNull()).toMatch(/^inventory\.db: /)
+    expect(warn.mock.calls.filter(([t]) => t.startsWith("the hub is not told of the changes"))).toHaveLength(1)
+    withDb(factsPath(p), (db) => db.exec("ALTER TABLE other RENAME TO fact"))
+    expect(told(keeper)).toHaveLength(1)
+    expect(keeper.state().notTold.isNone()).toBe(true)
+    // After the stop there is nothing to read, and that is nobody's fault.
+    keeper.close()
+    expect([told(keeper), keeper.state().notTold.orNull(), warn.mock.calls.length]).toEqual([null, null, 1])
+  })
+})
+describe("a node that tells its changes", () => {
+  afterEach(() => void vi.unstubAllEnvs())
+  const names = (histories: ReadonlyArray<HistoryRequest>) => toldIn(histories).map((t) => t.map((c) => c.name))
+  const syncs = async (n: ReturnType<typeof openNode>, times: number) => {
+    for (let i = 0; i < times; i++) {
+      await n.sync()
+      await wait(30)
+    }
+  }
+  it("tells them once after each start, and not again when nothing changed", async () => {
+    const w = await node()
+    const first = w.open()
+    await syncs(first, 6)
+    await first.close()
+    expect(names(w.hub.histories).at(-1)).toEqual(["fleet-node", "release"])
+    w.hub.histories.length = 0
+    const second = w.open()
+    await syncs(second, 6)
+    await second.close()
+    expect(names(w.hub.histories)).toEqual([["fleet-node", "release"]])
+  })
+  it("says in `status` that the hub doesn't take them, and goes on with the rest", async () => {
+    const w = await node()
+    w.hub.takesChanges = false
+    const n = w.open({ toolsMs: 0 })
+    await syncs(n, 6)
+    expect(toldIn(w.hub.histories)).toHaveLength(1)
+    expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true)
+    expect(statusIn(w.p)).toMatchObject({ why: null, history: { off: null, notTold: null }, inventory: { off: null } })
+    expect((await call(w.p, "status")).out).toMatch(
+      /^inventory changes .*\. Not told to the hub: the hub doesn't take the changes$/m,
+    )
+    await n.close()
+  })
+  it("tells nothing of a tool once they are turned off, also of those that it kept before", async () => {
+    program(join(toolFolder(), "git"), "echo 1.0")
+    const w = await node()
+    const left = world(w.p)
+    left.keeper.saw(look(1, { git: "2.1" }))
+    left.store.close()
+    const n = w.open()
+    await syncs(n, 5)
+    await n.close()
+    expect(names(w.hub.histories).at(-1)).toEqual(expect.arrayContaining(["release", "fleet-node"]))
+    expect(names(w.hub.histories).flat()).not.toContain("git")
+    expect(git(w.p)).toEqual(["2.1"])
+  })
+  it("tells none with the inventory turned off, or while its version is on trial", async () => {
+    const off = await node(None(), `{"localVersion":1,"tools":false,"inventory":false}`)
+    const left = world(off.p)
+    left.keeper.runs("0.0.1", 1)
+    left.store.close()
+    const n = off.open()
+    await syncs(n, 4)
+    await n.close()
+    expect(off.hub.histories.some((r) => r.inventory !== null)).toBe(true)
+    expect(toldIn(off.hub.histories)).toEqual([])
+    const trial = await node(Option(1))
+    pointAt(trial.p, TRIAL)
+    const t = trial.open()
+    await syncs(t, 3)
+    expect(trial.hub.histories).toEqual([])
+    pointAt(trial.p, null)
+    await syncs(t, 3)
+    await t.close()
+    expect(names(trial.hub.histories)[0]).toEqual(["fleet-node"])
+  })
+  it("tells the samples and the inventory of now when the changes can't be read, and says so in `status`", async () => {
+    const w = await node()
+    const left = world(w.p)
+    left.keeper.runs(PROGRAM_VERSION, 1)
+    left.store.close()
+    const n = w.open()
+    // Before the first request is over, and so before anything was told.
+    w.hub.answer = (_, res) => {
+      withDb(factsPath(w.p), (db) => db.exec("ALTER TABLE fact RENAME TO other"))
+      w.hub.answer = null
+      res.end(JSON.stringify({ reading: "kept", orders: [] }))
+    }
+    await syncs(n, 5)
+    expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true)
+    expect(toldIn(w.hub.histories)).toEqual([])
+    expect(statusIn(w.p)).toMatchObject({ why: null, history: { off: null, notTold: null } })
+    expect((await call(w.p, "status")).out).toMatch(/^inventory .*\. Not told to the hub: inventory\.db: /m)
+    await n.close()
+    expect(withDb(storePath(w.p), (db) => db.prepare("SELECT count(*) AS n FROM sample").get()?.n)).toBe(1)
   })
 })
 

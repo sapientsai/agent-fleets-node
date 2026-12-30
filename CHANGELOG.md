@@ -1,8 +1,17 @@
 # Changelog
 
+## Not released yet
+
+**After the update the node tells the hub one thing that 0.3.0 did not: when each thing on its machine changed.** That is the release of the system, the 16 tools with their versions, and its own version, each with the date that the node noted. `"inventory": false` in `local.json` turns it off, together with keeping them, and `"tools": false` leaves out the tools.
+
+- Added: `POST v1/history` has one more key, `changes`: the last 100 changes, and the newest of each thing that is not among those. A hub puts them in place of what it held. They are told after each start and after each change.
+- Added: a hub that kept the changes answers `"changes": "kept"`. One that doesn't know them passes over the key and answers as before. The node then tells it all the rest, and tries the changes again in an hour, so a hub that is updated later needs no restart of the nodes.
+- Added: `fleet-node/contract` has `changesIn`, `Change` and `MOST_CHANGES`, and `fleet-node/fixtures` has requests and an answer with the key. A request and an answer without it are still good.
+- Added: `fleet-node status` says why the hub is not told of the changes: they can't be read, or the hub doesn't take them.
+
 ## 0.3.0, 2026-12-30
 
-**After the update the node does one thing by itself that 0.2.0 did not.** It keeps a dated history of what its machine has, on that machine. The hub is told no more than before. `docs/node.md` in the repository says how to turn it off.
+**After the update the node does two things by itself that 0.2.0 did not.** It keeps a dated history of what its machine has, on that machine. And it looks at its tools also when the hub is away. The hub is told no more than before. `docs/node.md` in the repository says how to turn it off.
 
 - Added: the node keeps each change of what its machine has, with its date: the release of the system, 16 tools with their versions, and its own version. It is in the new `~/.local/share/fleet-node/inventory.db`, and the hub is told no more than before. `"inventory": false` in `local.json` turns it off.
 - Added: `fleet-node inventory` tells what is here and since when, with no hub. `--changes` gives the changes, `--since <days>` only the last ones, and `--json` gives either as JSON.

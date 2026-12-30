@@ -1,7 +1,8 @@
 /** What the node tells of its history, to a made-up hub that keeps as much of it as the real one would. */
+import { None, Option } from "functype"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import type { HistoryRequest, Inventory, Sample } from "../src/contract"
+import type { Change, HistoryRequest, Inventory, Sample } from "../src/contract"
 import type { History } from "../src/history"
 import { openTelling, TELLING_LIMITS, type TellingLimits } from "../src/telling"
 import { CREDENTIAL, fakeHub, HOST_NAME } from "./fixture"
@@ -10,6 +11,8 @@ const EPOCH = "7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27"
 const sample = (seq: number): Sample => ({ seq, at: seq, cpu: 1, ram: null, disk: null, gpu: null, vram: null })
 const seqs = (r: HistoryRequest | undefined) => r?.samples.map((s) => (s as Sample).seq)
 const TOOLS: Inventory = { at: 1, osRelease: "6.1", tools: [{ name: "git", version: "2.43.0" }] }
+
+const change = (at: number, name = "git"): Change => ({ at, kind: "tool", name, value: `2.${at}`, there: true })
 
 const world = async (count: number, limits: Partial<TellingLimits> = {}) => {
   const hub = await fakeHub()
@@ -23,6 +26,9 @@ const world = async (count: number, limits: Partial<TellingLimits> = {}) => {
     },
     after: (seq, most) => all.samples.filter((s) => s.seq > seq).slice(0, most),
   }
+  /** What `inventory.db` would give. */
+  const kept: { changes: ReadonlyArray<Change> | null } = { changes: null }
+  const changes = () => Option(kept.changes)
   const warn = vi.fn<(text: string) => void>()
   const t = openTelling({ ...TELLING_LIMITS, ...limits }, warn)
   opened.push(t)
@@ -33,11 +39,11 @@ const world = async (count: number, limits: Partial<TellingLimits> = {}) => {
   const go = async (laterMs = 0, to = config) => {
     clock.now += laterMs
     const before = hub.histories.length
-    t.go(to, history)
+    t.go(to, history, changes)
     await t.settled()
     return hub.histories.slice(before)
   }
-  return { hub, all, t, warn, go, config, history }
+  return { hub, all, kept, t, warn, go, config, history }
 }
 const opened: Array<{ readonly close: () => Promise<void> }> = []
 afterEach(async () => {
@@ -51,7 +57,14 @@ describe("telling the hub the history", () => {
     const w = await world(1100)
     const said = await w.go()
     expect(said.map((r) => r.samples.length)).toEqual([0, 500, 500, 100])
-    expect(said[0]).toEqual({ historyVersion: 1, epoch: EPOCH, samples: [], inventory: null, heal: null })
+    expect(said[0]).toEqual({
+      historyVersion: 1,
+      epoch: EPOCH,
+      samples: [],
+      inventory: null,
+      heal: null,
+      changes: null,
+    })
     expect([seqs(said[1])?.[0], seqs(said[2])?.[0], seqs(said[3])?.at(-1)]).toEqual([1, 501, 1100])
     expect(w.hub.histories.every((r) => r.epoch === EPOCH)).toBe(true)
     expect([w.hub.keptUpTo.get(EPOCH), w.t.fault().isNone()]).toEqual([1100, true])
@@ -143,6 +156,112 @@ describe("telling the hub the history", () => {
     expect((await w.go(MINUTE)).map((r) => r.inventory)).toEqual([other])
     expect(await w.go(MINUTE)).toEqual([])
   })
+  it("tells the changes once after a start and once after each new one, whole and beside the samples", async () => {
+    const w = await world(1)
+    w.kept.changes = [change(1)]
+    expect((await w.go()).map((r) => [r.samples.length, r.changes])).toEqual([
+      [0, [change(1)]],
+      [1, null],
+    ])
+    expect(await w.go(MINUTE)).toEqual([])
+    w.kept.changes = [change(1), change(2)]
+    w.all.samples.push(sample(2))
+    expect(await w.go(MINUTE - 1)).toEqual([])
+    expect((await w.go(1)).map((r) => [seqs(r), r.changes])).toEqual([[[2], [change(1), change(2)]]])
+    expect(await w.go(MINUTE)).toEqual([])
+    // With no new sample too.
+    w.kept.changes = [change(2), change(3)]
+    expect((await w.go(MINUTE)).map((r) => [seqs(r), r.changes])).toEqual([[[], [change(2), change(3)]]])
+    expect([w.warn.mock.calls, w.t.changesFault().isNone()]).toEqual([[], true])
+  })
+  it("tells the changes again when the hub didn't take them, went back, or is another", async () => {
+    const w = await world(5)
+    w.kept.changes = [change(1)]
+    w.hub.onHistory = () => 500
+    await w.go()
+    w.hub.onHistory = null
+    expect((await w.go(MINUTE)).map((r) => r.changes)).toEqual([[change(1)], null])
+    w.all.samples.push(sample(6))
+    w.hub.keptUpTo.set(EPOCH, 2)
+    w.hub.onHistory = () => ({ historyVersion: 1, epoch: EPOCH, upTo: 2 })
+    expect((await w.go(MINUTE)).map((r) => r.changes)).toEqual([null])
+    w.hub.onHistory = null
+    expect((await w.go(MINUTE)).map((r) => r.changes)).toEqual([[change(1)]])
+    expect(await w.go(MINUTE)).toEqual([])
+    const other = { ...w.config, credential: "d5".repeat(32) }
+    expect((await w.go(1, other)).map((r) => r.changes)).toEqual([[change(1)]])
+  })
+  it.each([
+    ["says nothing of the changes, as one of before", {}],
+    ["says a word of them that isn't known", { changes: "later" }],
+  ])("doesn't count the changes as told when the hub %s, and tells them again in an hour", async (_, more) => {
+    const w = await world(1, { tellMs: 0 })
+    const HOUR = 60 * MINUTE
+    w.t.has(TOOLS)
+    w.kept.changes = [change(1)]
+    w.hub.onHistory = (r) => {
+      const last = (r.samples.at(-1) as Sample | undefined)?.seq ?? 0
+      w.hub.keptUpTo.set(EPOCH, Math.max(w.hub.keptUpTo.get(EPOCH) ?? 0, last))
+      return { historyVersion: 1, epoch: EPOCH, upTo: w.hub.keptUpTo.get(EPOCH), ...more }
+    }
+    const told = async (laterMs: number) => (await w.go(laterMs)).map((r) => [seqs(r), r.inventory, r.changes])
+    expect(await told(0)).toEqual([
+      [[], TOOLS, [change(1)]],
+      [[1], null, null],
+    ])
+    expect(w.t.changesFault().orNull()).toBe("the hub doesn't take the changes")
+    // The samples go on, and a new change waits with the others.
+    w.all.samples.push(sample(2))
+    w.kept.changes = [change(1), change(2)]
+    expect(await told(MINUTE)).toEqual([[[2], null, null]])
+    w.all.samples.push(sample(3))
+    expect(await told(HOUR - MINUTE - 1)).toEqual([[[3], null, null]])
+    expect(await told(1)).toEqual([[[], null, [change(1), change(2)]]])
+    expect(await told(HOUR - 1)).toEqual([])
+    // The hub was updated meanwhile.
+    w.hub.onHistory = null
+    expect(await told(1)).toEqual([[[], null, [change(1), change(2)]]])
+    expect(await told(2 * HOUR)).toEqual([])
+    expect(w.t.changesFault().isNone()).toBe(true)
+    expect([w.warn.mock.calls, w.t.fault().isNone()]).toEqual([
+      [["the changes of what this machine has were not told: the hub doesn't take the changes"]],
+      true,
+    ])
+    // From then on a change is told at once again.
+    w.kept.changes = [change(2), change(3)]
+    expect(await told(1)).toEqual([[[], null, [change(2), change(3)]]])
+  })
+  it("tells the changes at once to another hub than the one that didn't take them, and warns only once", async () => {
+    const w = await world(0)
+    w.kept.changes = [change(1)]
+    w.hub.takesChanges = false
+    await w.go()
+    const other = { ...w.config, credential: "d5".repeat(32) }
+    expect((await w.go(1, other)).map((r) => r.changes)).toEqual([[change(1)]])
+    expect([w.warn.mock.calls.length, w.t.changesFault().isSome()]).toEqual([1, true])
+    w.hub.takesChanges = true
+    expect((await w.go(1)).map((r) => r.changes)).toEqual([[change(1)]])
+    expect(w.t.changesFault().isNone()).toBe(true)
+  })
+  it("forgets what another hub said of the changes, also before the new one has answered", async () => {
+    const w = await world(0)
+    w.kept.changes = [change(1)]
+    w.hub.takesChanges = false
+    await w.go()
+    w.hub.onHistory = () => 500
+    await w.go(1, { ...w.config, credential: "d5".repeat(32) })
+    expect(w.t.changesFault().isNone()).toBe(true)
+  })
+  it("tells the rest when the changes can't be read, and them once they can", async () => {
+    const w = await world(1)
+    w.t.has(TOOLS)
+    expect((await w.go()).map((r) => [seqs(r), r.inventory, r.changes])).toEqual([
+      [[], TOOLS, null],
+      [[1], null, null],
+    ])
+    w.kept.changes = [change(1)]
+    expect((await w.go(MINUTE)).map((r) => r.changes)).toEqual([[change(1)]])
+  })
   it("starts again with another hub or another credential", async () => {
     const w = await world(3)
     await w.go()
@@ -152,12 +271,12 @@ describe("telling the hub the history", () => {
   it("has one request at a time, and a stop ends it without a word", async () => {
     const w = await world(3)
     w.hub.onHistory = () => null
-    w.t.go(w.config, w.history)
+    w.t.go(w.config, w.history, () => None())
     await vi.waitFor(() => expect(w.hub.histories).toHaveLength(1))
     vi.mocked(performance.now).mockReturnValue(1e12)
-    w.t.go(w.config, w.history)
+    w.t.go(w.config, w.history, () => None())
     await w.t.close()
-    w.t.go(w.config, w.history)
+    w.t.go(w.config, w.history, () => None())
     await w.t.settled()
     expect(w.hub.histories).toHaveLength(1)
     expect([w.warn.mock.calls.length, w.t.fault().isNone()]).toEqual([0, true])

@@ -10,6 +10,7 @@ import {
   batchBytes,
   batchChallenge,
   batchIn,
+  changesIn,
   healIn,
   type HighAction,
   historyAnswerIn,
@@ -23,6 +24,7 @@ import {
   MOST_AT_ONCE,
   MOST_BATCH,
   MOST_BODY_BYTES,
+  MOST_CHANGES,
   MOST_RULES,
   MOST_SAMPLES,
   MOST_TAIL_BYTES,
@@ -71,6 +73,8 @@ const SAMPLE = { seq: 1, at: AT, cpu: 12.5, ram: 0, disk: 100, gpu: null, vram: 
 const TOOL = { name: "node", version: "24.15.0" }
 const INVENTORY = { at: AT, osRelease: "Debian GNU/Linux 13 (trixie)", tools: [TOOL] }
 const RULE = { name: "web-is-up", state: "failing", failures: 2, ranToday: 1, lastRanAt: AT }
+const CHANGE = { at: AT, kind: "tool", name: "node", value: "24.15.0", there: true }
+/** As a node of before the changes sends it. */
 const HISTORY = { historyVersion: 1, epoch: ID, samples: [], inventory: null, heal: null }
 const JOIN = { joinVersion: 1, token: SECRET, host: "box-a" }
 
@@ -597,6 +601,16 @@ describe("a history", () => {
     )
     expect(why(historyRequestIn({ ...HISTORY, inventory: "bad", heal: 1 }))).toBeNull()
   })
+  it("may tell its changes, and one without them is taken as it was before", () => {
+    const { changes, ...old } = historyRequestIn({ ...HISTORY, changes: [CHANGE] }).orThrow()
+    // A hub of before the changes reads the same as it always did, since it passes over what it doesn't know.
+    expect([changes, old]).toEqual([[CHANGE], HISTORY])
+    expect("changes" in historyRequestIn(HISTORY).orThrow()).toBe(false)
+    expect(historyRequestIn({ ...HISTORY, changes: null }).orThrow().changes).toBeNull()
+    // Bad ones don't hold up the rest.
+    for (const bad of ["bad", 1, Array(MOST_CHANGES + 1).fill(CHANGE)])
+      expect(why(historyRequestIn({ ...HISTORY, changes: bad }))).toBeNull()
+  })
   it("fits in one body when it is as long as it can be", () => {
     const [most, name] = [Number.MAX_SAFE_INTEGER, "a".repeat(63)]
     const shares = { cpu: 99.9, ram: 99.9, disk: 99.9, gpu: 99.9, vram: 99.9 }
@@ -607,15 +621,29 @@ describe("a history", () => {
         tools: Array(MOST_TOOLS).fill({ name, version: "1".repeat(32) }),
       },
       heal: Array(MOST_RULES).fill({ name, state: "gave-up", failures: most, ranToday: most, lastRanAt: most }),
+      changes: Array(MOST_CHANGES).fill({ at: most, kind: name, name, value: '"'.repeat(64), there: false }),
     }
     expect(longest.samples.every((s) => sampleIn(s).isRight())).toBe(true)
-    expect([why(inventoryIn(longest.inventory)), why(healIn(longest.heal))]).toEqual([null, null])
+    expect([why(inventoryIn(longest.inventory)), why(healIn(longest.heal)), why(changesIn(longest.changes))]).toEqual([
+      null,
+      null,
+      null,
+    ])
     expect(Buffer.byteLength(JSON.stringify(longest))).toBeLessThan(MOST_BODY_BYTES)
   })
   it("answers with a whole number, and 0 for nothing", () => {
     const fault = (upTo: unknown) => why(historyAnswerIn({ historyVersion: 1, epoch: ID, upTo }))
     expect(fault(0)).toBeNull()
     for (const upTo of [-1, 1.5, "1", null]) expect(fault(upTo)).toBe("upTo must be a whole number, 0 or more")
+  })
+})
+
+describe("an answer to a history", () => {
+  const ANSWERED = { historyVersion: 1, epoch: ID, upTo: 7 }
+  it("may say that the changes were kept, and any other word is as none", () => {
+    expect(historyAnswerIn({ ...ANSWERED, changes: "kept" }).orThrow()).toEqual({ ...ANSWERED, changes: "kept" })
+    for (const changes of ["later", "", null, true, 1, ["kept"], {}, undefined])
+      expect(Object.entries(historyAnswerIn({ ...ANSWERED, changes }).orThrow())).toEqual(Object.entries(ANSWERED))
   })
 })
 
@@ -664,6 +692,45 @@ describe("what a machine has", () => {
   it("has no key that isn't known by the time it is kept, also in a tool", () => {
     const more = { ...INVENTORY, path: "/x", tools: [{ ...TOOL, path: "/x" }] }
     expect(inventoryIn(more).orThrow()).toEqual(INVENTORY)
+  })
+})
+
+describe("the changes of what a machine has", () => {
+  const fault = (more: object) => why(changesIn([CHANGE, { ...CHANGE, ...more }]))
+  it("are at most 200, and one bad row spoils them all", () => {
+    expect(changesIn([]).orThrow()).toEqual([])
+    expect(changesIn(Array(MOST_CHANGES).fill(CHANGE)).orThrow()).toHaveLength(200)
+    for (const v of [Array(MOST_CHANGES + 1).fill(CHANGE), null, undefined, {}, "x"])
+      expect(why(changesIn(v))).toBe("changes must be a list of at most 200 changes")
+    for (const v of [null, "x", []]) expect(why(changesIn([CHANGE, v]))).toBe("changes[1] must be an object")
+    for (const key of Object.keys(CHANGE))
+      expect(why(changesIn([without(CHANGE, key)]))).toBe(`changes[0].${key} is not there`)
+  })
+  it("are given back as they came, also when a clock was set back", () => {
+    const some = [CHANGE, { ...CHANGE, at: 0, value: null }, { ...CHANGE, at: 5, value: null, there: false }]
+    expect(changesIn(some).orThrow()).toEqual(some)
+  })
+  it("have a time, plain names, a plain value or none, and whether it is there", () => {
+    for (const value of [null, "macOS 26.1", "x".repeat(64), "3.13.5+dfsg-2"]) expect(fault({ value })).toBeNull()
+    for (const value of ["", " ", "x".repeat(65), "a\nb", "é", "a\u202eb", 13, undefined])
+      expect(fault({ value })).toBe("changes[1].value must be one line of 1 to 64 plain characters")
+    for (const key of ["kind", "name"]) {
+      expect(fault({ [key]: "a".repeat(63) })).toBeNull()
+      for (const bad of ["", "Node", "/bin/node", "a b", "-a", "a".repeat(64), null, 1])
+        expect(fault({ [key]: bad })).toBe(`changes[1].${key} must be a name in small letters, digits and dashes`)
+    }
+    for (const at of [-1, 1.5, "1", null, 2 ** 53])
+      expect(fault({ at })).toBe("changes[1].at must be a whole number, 0 or more")
+    for (const there of [0, 1, "true", null]) expect(fault({ there })).toBe("changes[1].there must be true or false")
+  })
+  it("have no key that isn't known by the time they are kept", () => {
+    expect(changesIn([{ ...CHANGE, path: "/x" }]).orThrow()).toEqual([CHANGE])
+  })
+  it("never throw, and never repeat what was sent", () => {
+    fc.assert(fc.property(fc.anything(), (v) => void [changesIn(v), changesIn([v]), fault({ value: v })]))
+    const mark = "SECRET-WORDS\n"
+    for (const v of [mark, [mark], [{ ...CHANGE, value: mark, kind: mark, name: mark, there: mark, [mark]: mark }]])
+      expect(String(why(changesIn(v)))).not.toContain("SECRET")
   })
 })
 

@@ -14,6 +14,7 @@ import { aboutNode, PROGRAM_VERSION } from "./about"
 import { append, type Approved, type AuditLine, claim, claims, dropOldClaims, isHeld, readAudit } from "./audit"
 import { loadConfig, type NodeConfig } from "./config"
 import {
+  type Change,
   idIn,
   isHigh,
   MOST_AT_ONCE,
@@ -91,8 +92,16 @@ export type NodeStatus = Wire<{
   readonly ordersOff: string | null
   /** The samples that are kept, why none are added, and why the hub hasn't got them. Not there on trial, or from 0.1.0. */
   readonly heal?: HealNow
-  /** The changes that are kept of what the machine has, when the last was, and why one is not kept. Not there in the same cases. */
-  readonly inventory?: { readonly kept: number; readonly changedAt: number | null; readonly off: string | null }
+  /**
+   * The changes that are kept of what the machine has, when the last was, why one is not kept, and why the hub is not told of them.
+   * Not there in the same cases. 0.3.0 doesn't write the last.
+   */
+  readonly inventory?: {
+    readonly kept: number
+    readonly changedAt: number | null
+    readonly off: string | null
+    readonly notTold?: string | null
+  }
   readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
 }>
 export const statusPath = (places: Places): string => join(places.state, "status.json")
@@ -316,6 +325,12 @@ export const openNode = ({
         () => undefined,
       ),
     )
+  /** None after a fault, so that the samples and the rest are told all the same. */
+  const changesToTell = (): Option<ReadonlyArray<Change>> => {
+    const found = Ref(None<ReadonlyArray<Change>>())
+    withInventory((i) => found.set(i.toTell(local.get().exists((l) => l.tools))))
+    return found.get()
+  }
   const beganAt = performance.now()
   /** What the machine has is true without a hub too, so a hub that is away delays the look and doesn't keep it off. */
   const lookAnyway = (): void => {
@@ -334,7 +349,7 @@ export const openNode = ({
             .map(({ name, state, failures, ranToday, lastRanAt }) => ({ name, state, failures, ranToday, lastRanAt })),
         ),
       )
-      telling.go(config, h)
+      telling.go(config, h, changesToTell)
     })
   /** With no launcher there is nothing to be taken back to. With one, an `update.json` that can't be read says nothing. */
   const isOnTrial = (): boolean =>
@@ -735,7 +750,14 @@ export const openNode = ({
         .flatMap((i) => Try(() => i.state()).toOption())
         .fold(
           () => ({}),
-          ({ kept, changedAt, off }) => ({ inventory: { kept, changedAt: changedAt.orNull(), off: off.orNull() } }),
+          ({ kept, changedAt, off, notTold }) => ({
+            inventory: {
+              kept,
+              changedAt: changedAt.orNull(),
+              off: off.orNull(),
+              notTold: notTold.orElse(telling.changesFault).orNull(),
+            },
+          }),
         ),
       ...healNow().fold(
         () => ({}),
