@@ -15,6 +15,7 @@ import { saveConfig } from "../src/config"
 import type { HistoryRequest, Order, OrderResult, Sample } from "../src/contract"
 import { type Places, placesIn } from "../src/files"
 import type { RootTools } from "../src/root"
+import type { ProcessSource } from "../src/running"
 
 const undo: Array<() => void> = []
 afterAll(() => undo.splice(0).forEach((f) => f()))
@@ -127,6 +128,8 @@ export const fakeRoot = (helper = "exit 0") => {
   return { dir, at, tools, ran, calls: () => textOf(calls) }
 }
 
+/** A machine on which nothing runs, or a test would look at the real one. */
+export const noProcesses = (): Partial<ProcessSource> => ({ platform: "linux", proc: tempHome() })
 export const reading = (host: string): HostReading => ({
   ...{ hostReadingVersion: 1, host, at: Date.now(), guest: false },
   collector: { name: "made-up", version: "1.0.0", platform: "linux" },
@@ -211,8 +214,9 @@ export const joined = (p: Places, hub: string): Places => {
   return p
 }
 
-/** `fleet-node` with these words, and what it said on stdout and on stderr. */
-export const call = async (p: Places, ...argv: ReadonlyArray<string>) => {
+/** `fleet-node` with these words, and what it said on stdout and on stderr. No process of this machine is looked at. */
+export const call = (p: Places, ...argv: ReadonlyArray<string>) => callWith(noProcesses(), p, ...argv)
+export const callWith = async (processes: Partial<ProcessSource>, p: Places, ...argv: ReadonlyArray<string>) => {
   const said: Array<string> = []
   const noted: Array<unknown> = []
   const spy = vi.spyOn(process.stderr, "write").mockImplementation((t) => noted.push(t) > 0)
@@ -220,7 +224,7 @@ export const call = async (p: Places, ...argv: ReadonlyArray<string>) => {
     vi.spyOn(console, k).mockImplementation((...t) => void noted.push(...t)),
   )
   try {
-    const code = await nodeCommand(argv, p, (t) => said.push(t))
+    const code = await nodeCommand(argv, p, (t) => said.push(t), undefined, processes)
     return { code, out: said.join("\n"), err: noted.join("\n") }
   } finally {
     ;[spy, ...spies].forEach((s) => s.mockRestore())

@@ -33,7 +33,7 @@ export type Sight = Fact & {
   /** The value of the item. Only for one that changes too often to have its dates kept is it not that of the fact. */
   readonly now: Option<string>
 }
-/** How many changes are kept, when the newest was seen, and how many things are here, and of these the git clones, an agent's, and its sessions. */
+/** How many changes are kept, when the newest was seen, and how many things are here, and of these the git clones, an agent's, its sessions, and the agents that ran. */
 export type FactCount = {
   readonly kept: number
   readonly changedAt: Option<number>
@@ -42,6 +42,8 @@ export type FactCount = {
   readonly setup: number
   /** All sessions, and not the folders that they are in. */
   readonly sessions: number
+  /** All that ran at the last look, and not only how many different ones. */
+  readonly running: number
 }
 export type Facts = {
   /** The newest of each kind and name. */
@@ -55,6 +57,8 @@ export type Facts = {
   readonly add: (facts: ReadonlyArray<Fact>, seen?: ReadonlyArray<Sight>) => Either<Error, void>
   /** Takes away what is here of these kinds, and lets the changes be: nobody looked, so nobody knows that they went. */
   readonly forget: (kinds: ReadonlyArray<string>) => Either<Error, void>
+  /** Puts these in place of all that is here of this kind. For what comes and goes too often: none of it is ever a change. */
+  readonly swap: (kind: string, seen: ReadonlyArray<Sight>) => Either<Error, void>
   readonly count: () => FactCount
   readonly close: () => void
 }
@@ -74,6 +78,8 @@ export const SETUP: ReadonlyArray<string> = [
 ]
 /** The sessions of an agent program in one folder. */
 export const SESSIONS = "agent-sessions"
+/** An agent program that runs. It has no facts. */
+export const RUNNING = "agent-running"
 const DB_VERSION = 1
 const ITEM = `
   CREATE TABLE item (
@@ -148,6 +154,10 @@ const matchItems = (db: DatabaseSync): void => {
   const add = db.prepare(`INSERT INTO item (${ITEM_KEYS}) VALUES (?, ?, ?, '{}', ?, ?) ON CONFLICT DO NOTHING`)
   newest.filter((f) => f.there).forEach((f) => add.run(f.kind, f.name, f.value, f.at, f.at))
 }
+const noteIn = (db: DatabaseSync, seen: ReadonlyArray<Sight>, sinceOf: (s: Sight) => number): void => {
+  const note = db.prepare(NOTE)
+  seen.forEach((s) => note.run(s.kind, s.name, s.now.orNull(), JSON.stringify(s.detail), sinceOf(s), s.at))
+}
 const factsOf = (db: DatabaseSync): Facts => ({
   newest: () => Try(() => newestIn(db)).toEither(whyOf),
   last: (most, kinds) =>
@@ -168,23 +178,26 @@ const factsOf = (db: DatabaseSync): Facts => ({
           `DELETE FROM fact WHERE seq IN (SELECT seq FROM fact WHERE seq NOT IN (${KEPT}) ORDER BY seq LIMIT ?)`,
         ).run(over)
         facts.filter((f) => !f.there).forEach((f) => dropItem(db, f))
-        const note = db.prepare(NOTE)
         // As the newest fact says, and not as this look does, or the date would move with each look.
         const since = Map(newestIn(db).map((f) => [keyOf(f), f.at] as const))
-        seen.forEach((s) => {
-          note.run(
-            s.kind,
-            s.name,
-            s.now.orNull(),
-            JSON.stringify(s.detail),
-            since.get(keyOf(s)).getOrElse(() => s.at),
-            s.at,
-          )
-        })
+        noteIn(db, seen, (s) => since.get(keyOf(s)).getOrElse(() => s.at))
       }),
     ).toEither(whyOf),
   forget: (kinds) =>
     Try(() => void db.prepare(`DELETE FROM item WHERE ${OF_KINDS}`).run(JSON.stringify(kinds))).toEither(whyOf),
+  swap: (kind, seen) =>
+    Try(() =>
+      inOne(db, () => {
+        const before = itemsIn(db).filter((i) => i.kind === kind)
+        db.prepare("DELETE FROM item WHERE kind = ?").run(kind)
+        noteIn(db, seen, (s) =>
+          Option(before.find((i) => i.name === s.name && i.value === s.now.orNull())).fold(
+            () => s.at,
+            (i) => i.since,
+          ),
+        )
+      }),
+    ).toEither(whyOf),
   count: () =>
     Try(() => ({
       kept: numberIn(db, "SELECT count(*) FROM fact"),
@@ -193,7 +206,8 @@ const factsOf = (db: DatabaseSync): Facts => ({
       clones: numberIn(db, `SELECT count(*) FROM item WHERE kind = '${REPO}'`),
       setup: numberIn(db, `SELECT count(*) FROM item WHERE ${IN_SETUP}`),
       sessions: numberIn(db, `SELECT coalesce(sum(CAST(value AS INTEGER)), 0) FROM item WHERE kind = '${SESSIONS}'`),
-    })).getOrElse(() => ({ kept: 0, changedAt: None(), here: 0, clones: 0, setup: 0, sessions: 0 })),
+      running: numberIn(db, `SELECT coalesce(sum(CAST(value AS INTEGER)), 0) FROM item WHERE kind = '${RUNNING}'`),
+    })).getOrElse(() => ({ kept: 0, changedAt: None(), here: 0, clones: 0, setup: 0, sessions: 0, running: 0 })),
   close: () => void Try(() => db.close()),
 })
 const FILE: DbFile<Facts> = {

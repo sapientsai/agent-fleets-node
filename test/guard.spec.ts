@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { History } from "../src/history"
 import type { Keeper } from "../src/inventory"
 import { type NodeStatus, openNode, statusPath } from "../src/node"
-import { fakeHub, jobOrder, joined, places, reading, refresh, script, writePolicy } from "./fixture"
+import { fakeHub, jobOrder, joined, noProcesses, places, reading, refresh, script, writePolicy } from "./fixture"
 
 const bad = vi.hoisted(() => ({ calls: new Set<string>(), asked: [] as Array<string> }))
 vi.mock("../src/history", async (load) => {
@@ -47,6 +47,8 @@ vi.mock("../src/inventory", async (load) => {
       forgetSetup: () => call("forgetSetup", undefined),
       sawSessions: () => call("sawSessions", undefined),
       forgetSessions: () => call("forgetSessions", undefined),
+      sawRunning: () => call("sawRunning", undefined),
+      forgetRunning: () => call("forgetRunning", undefined),
       runs: () => call("runs", undefined),
       toTell: () => call("toTell", None()),
       state: () =>
@@ -60,6 +62,8 @@ vi.mock("../src/inventory", async (load) => {
           setupFault: None<string>(),
           sessions: 0,
           sessionsFault: None<string>(),
+          running: 0,
+          runningFault: None<string>(),
           off: None<string>(),
           notTold: None<string>(),
         }),
@@ -79,6 +83,7 @@ const OF_INVENTORY = [
   "sawClones",
   "sawSetup",
   "sawSessions",
+  "sawRunning",
   "runs",
   "toTell",
   "stateOfIt",
@@ -96,6 +101,7 @@ describe("a history or an inventory that throws", () => {
       const node = openNode({
         places: p,
         read: (host) => Promise.resolve(reading(host)),
+        processes: noProcesses(),
         limits: { tellMs: 0, firstLookMs: 0, clonesMs: 0 },
       })
       // Before any job, because it looks at the tools only while none runs.

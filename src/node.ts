@@ -44,6 +44,7 @@ import { loadOutbox, saveOutbox } from "./outbox"
 import { askForSwitch, loadPointer, type Pointer } from "./pointer"
 import { type Job, loadPolicy, mayDo, type Policy } from "./policy"
 import { helperVersion, isUpdating, ROOT_TOOLS, rootFault, type RootTools, runRoot } from "./root"
+import { lookAtRunning, type ProcessSource, RUNNING_LIMITS, type RunningLimits } from "./running"
 import { lookAtSessions, SESSION_LIMITS, type SessionLimits } from "./sessions"
 import { lookAtSetup, SETUP_LIMITS, type SetupLimits } from "./setup"
 import { dropVersion, FETCH_MS, keepOnly, stage } from "./stage"
@@ -78,12 +79,16 @@ export type Limits = {
   readonly clones: CloneLimits
   readonly setup: SetupLimits
   readonly sessions: SessionLimits
+  /** How often it is noted which agent programs run, and how much one look may take. */
+  readonly runningMs: number
+  readonly running: RunningLimits
 } & TellingLimits
 const LIMITS: Limits = {
   ...{ updateMs: OS_UPDATE_MOST_MS, commandMs: RUN_COMMAND_MOST_MS, graceMs: 30_000 },
   ...{ rebootMs: 30_000, quietMs: 5 * 60_000, fetchMs: FETCH_MS, stagedMs: 10_000 },
   ...{ historyMs: WRITE_EVERY_MS, toolsMs: 6 * 60 * 60_000, firstLookMs: 60_000 },
   ...{ clonesMs: 60 * 60_000, clones: CLONE_LIMITS, setup: SETUP_LIMITS, sessions: SESSION_LIMITS },
+  ...{ runningMs: 5 * 60_000, running: RUNNING_LIMITS },
   ...TELLING_LIMITS,
 }
 
@@ -120,6 +125,8 @@ export type NodeStatus = Wire<{
     readonly agentSetup?: { readonly here: number; readonly why: string | null }
     /** How many sessions they have here in all, and the same. Nor this. */
     readonly agentSessions?: { readonly here: number; readonly why: string | null }
+    /** How many of them ran at the last look, and the same. Nor this. */
+    readonly agentRunning?: { readonly here: number; readonly why: string | null }
   }
   readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
 }>
@@ -139,6 +146,7 @@ export type NodeOptions = {
   /** Given only by tests, and so are the limits. */
   readonly tools?: RootTools
   readonly systemDirs?: ReadonlyArray<string>
+  readonly processes?: Partial<ProcessSource>
   readonly limits?: Partial<Limits>
 }
 export type FleetNode = {
@@ -193,6 +201,7 @@ export const openNode = ({
   leave = () => undefined,
   tools = ROOT_TOOLS,
   systemDirs,
+  processes = {},
   limits: given,
 }: NodeOptions): FleetNode => {
   const limits = { ...LIMITS, ...given }
@@ -259,6 +268,8 @@ export const openNode = ({
   const nextClones = Ref(0)
   const nextSetup = Ref(0)
   const nextSessions = Ref(0)
+  const lookingAtRunning = Ref(None<Promise<void>>())
+  const nextRunning = Ref(0)
   /** The rules, or why there are none that count. */
   const healing = Ref(None<Either<Error, Healing>>())
   /** Runs one of a rule's jobs as the one thing that runs, so that an order that comes meanwhile waits its turn. */
@@ -394,7 +405,7 @@ export const openNode = ({
   }
   const NOTHING: Hourly = { noted: Promise.resolve(true), over: Promise.resolve() }
   /** Does it when its time has come. One that was put off is done again soon. A fault in it is said, and is no reason for that. */
-  const onceAnHour = (what: string, next: Ref<number>, begin: () => Hourly): Hourly => {
+  const whenDue = (what: string, next: Ref<number>, everyMs: number, begin: () => Hourly): Hourly => {
     if (performance.now() < next.get()) return NOTHING
     const failed = (e: Error): boolean => {
       log.warn(`${what} can't be looked at: ${because(e).message}`)
@@ -408,11 +419,35 @@ export const openNode = ({
       noted: noted
         .catch((e: unknown) => failed(e as Error))
         .then((isDone) => {
-          if (isDone) next.set(performance.now() + limits.clonesMs)
+          if (isDone) next.set(performance.now() + everyMs)
           return isDone
         }),
       over: over.catch(() => undefined),
     }
+  }
+  const onceAnHour = (what: string, next: Ref<number>, begin: () => Hourly): Hourly =>
+    whenDue(what, next, limits.clonesMs, begin)
+  /** Where it only reads, a job that runs is no reason to wait. */
+  const mayLookAtRunning = (): boolean =>
+    (processes.platform ?? process.platform) === "linux" ? !isStopping.get() && !isLeaving.get() : mayLook()
+  const lookAtRunningNow = (): Hourly => {
+    const { look, over } = lookAtRunning(now(), mayLookAtRunning, noMoreTools.signal, {
+      ...{ ...processes, limits: limits.running },
+    })
+    const noted = look.then((seen) => {
+      seen.forEach((found) => withInventory((i) => i.sawRunning(found)))
+      return seen.isSome()
+    })
+    return { noted, over }
+  }
+  /** Which agent programs run now. Beside the other looks, since it is short, and no hub ever hears of it either. */
+  const noteRunning = (): void => {
+    if (performance.now() - beganAt < limits.firstLookMs) return
+    if (lookingAtRunning.get().isSome() || !mayLookAtRunning()) return
+    if (!local.get().exists((l) => l.inventory && l.agentRunning)) return
+    const { noted, over } = whenDue("the running agent programs", nextRunning, limits.runningMs, lookAtRunningNow)
+    lookingAtRunning.set(Option(noted.then(() => undefined)))
+    void Promise.all([noted, over]).then(() => lookingAtRunning.set(None()))
   }
   /**
    * The same for git clones, then for what the agent programs are set up with, and then for their sessions. No hub ever hears of any of
@@ -488,6 +523,7 @@ export const openNode = ({
     withInventory((i) => i.runs(PROGRAM_VERSION, now()))
     if (local.get().exists((l) => !l.agentSetup)) withInventory((i) => i.forgetSetup())
     if (local.get().exists((l) => !l.agentSessions)) withInventory((i) => i.forgetSessions())
+    if (local.get().exists((l) => !l.agentRunning)) withInventory((i) => i.forgetRunning())
     healing.set(
       Option(
         Try(startHealing).fold<Either<Error, Healing>>(
@@ -867,6 +903,8 @@ export const openNode = ({
             setupFault,
             sessions,
             sessionsFault,
+            running: agentsRunning,
+            runningFault,
             off,
             notTold,
           }) => ({
@@ -877,6 +915,7 @@ export const openNode = ({
               clones: { here: clones, why: clonesFault.orNull() },
               agentSetup: { here: setup, why: setupFault.orNull() },
               agentSessions: { here: sessions, why: sessionsFault.orNull() },
+              agentRunning: { here: agentsRunning, why: runningFault.orNull() },
               off: off.orNull(),
               notTold: notTold.orElse(telling.changesFault).orNull(),
             },
@@ -925,6 +964,7 @@ export const openNode = ({
     await syncOnce()
     lookAnyway()
     lookHourly()
+    noteRunning()
     withHealing((h) => h.next())
   }
   const syncOnce = async (): Promise<void> => {
@@ -962,6 +1002,7 @@ export const openNode = ({
     await telling.close()
     await lookingAtTools.get().getOrElse(() => Promise.resolve())
     await lookingHourly.get().getOrElse(() => Promise.resolve())
+    await lookingAtRunning.get().getOrElse(() => Promise.resolve())
   }
   start()
   void policyNow()
