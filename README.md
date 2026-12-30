@@ -19,6 +19,7 @@ fleet-node join https://hub.example <token> --host box-a
 fleet-node run      # until ctrl-c
 fleet-node status   # what it may do, and how its last request went
 fleet-node inventory         # what this machine has, since when and where. It asks no hub
+fleet-node running           # which agent programs run now, since when and in which folders
 fleet-node install           # put it in a place of its own, with a launcher
 fleet-node units --systemd   # or --launchd: print a file that keeps it running
 ```

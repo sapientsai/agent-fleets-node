@@ -4,8 +4,9 @@ import { type Either, List, Map, None, Option, Ref, Set, Try, Tuple } from "func
 import type { Clone } from "./clone"
 import { type CloneLook, isIn } from "./clones"
 import { type Change, changesIn as goodChangesIn, type Inventory, MOST_CHANGES } from "./contract"
-import { type Fact, type Facts, keyOf, openFacts, REPO, SESSIONS, SETUP, type Sight } from "./facts"
+import { type Fact, type Facts, keyOf, openFacts, REPO, RUNNING, SESSIONS, SETUP, type Sight } from "./facts"
 import { because, type Places } from "./files"
+import { byAgent, type RunningLook } from "./running"
 import type { SessionLook } from "./sessions"
 import type { SetupLook } from "./setup"
 import { AGENTS, type Look } from "./tools"
@@ -18,7 +19,7 @@ const TOLD_OF_LAST = 100
 const TOLD: ReadonlyArray<string> = ["os", "program"]
 const TOLD_WITH_TOOLS: ReadonlyArray<string> = List(TOLD).add("tool").toArray()
 
-type Source = "tools" | "clones" | "setup" | "sessions"
+type Source = "tools" | "clones" | "setup" | "sessions" | "running"
 export type InventoryState = {
   readonly kept: number
   readonly changedAt: Option<number>
@@ -33,6 +34,9 @@ export type InventoryState = {
   /** And of their sessions. */
   readonly sessions: number
   readonly sessionsFault: Option<string>
+  /** How many agent programs ran at the last look, and why that could not finish. */
+  readonly running: number
+  readonly runningFault: Option<string>
   /** Why the last change is not kept, or why none are. */
   readonly off: Option<string>
   /** Why the hub is not told of the changes, when they can't be read. */
@@ -50,6 +54,9 @@ export type Keeper = {
   /** The same for their sessions. */
   readonly sawSessions: (look: SessionLook) => void
   readonly forgetSessions: () => void
+  /** The same for which of them run now. None of that is ever a change. */
+  readonly sawRunning: (look: RunningLook) => void
+  readonly forgetRunning: () => void
   /** Which version of this program runs. */
   readonly runs: (version: string, at: number) => void
   /** What the hub is to be told of the changes, or None when there is nothing or it can't be read. */
@@ -60,6 +67,7 @@ export type Keeper = {
 export const noInventory = (why: string): Keeper => ({
   ...{ sawSetup: () => undefined, forgetSetup: () => undefined },
   ...{ sawSessions: () => undefined, forgetSessions: () => undefined },
+  ...{ sawRunning: () => undefined, forgetRunning: () => undefined },
   ...{ saw: () => undefined, sawClones: () => undefined, runs: () => undefined, close: () => undefined },
   toTell: () => None(),
   state: () => ({
@@ -72,6 +80,8 @@ export const noInventory = (why: string): Keeper => ({
     setupFault: None(),
     sessions: 0,
     sessionsFault: None(),
+    running: 0,
+    runningFault: None(),
     off: Option(why),
     notTold: None(),
   }),
@@ -119,6 +129,7 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
   const clonesFault = Ref(None<string>())
   const setupFault = Ref(None<string>())
   const sessionsFault = Ref(None<string>())
+  const runningFault = Ref(None<string>())
   /** The next one is tried again, since only what differs is written. */
   const failed = (source: Source, why: string): void => {
     const before = faults.get().get(source)
@@ -257,6 +268,17 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
       note("sessions", List(seen), (newest) => sessionsGone(look, newest))
     },
     forgetSessions: () => doing("sessions", () => store.forget([SESSIONS])),
+    sawRunning: ({ at, found, why, isWhole }) => {
+      runningFault.set(why)
+      // A look that is not whole has a number that is too small, so the last good one stays.
+      if (!isWhole) return
+      const seen = byAgent(found).map(({ agent, count: many, oldestAt, folders, moreFolders }): Sight => ({
+        ...{ at, kind: RUNNING, name: agent, value: null, there: true, now: Option(String(many)) },
+        detail: { oldestAt: oldestAt.orNull(), folders, ...(moreFolders > 0 ? { moreFolders } : {}) },
+      }))
+      doing("running", () => store.swap(RUNNING, seen))
+    },
+    forgetRunning: () => doing("running", () => store.forget([RUNNING])),
     runs: (value, at) => {
       running.set(Option(value))
       note("tools", List([programAt(value, at)]))
@@ -264,6 +286,7 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
     state: () => ({
       ...{ ...count.get(), clonesFault: clonesFault.get(), setupFault: setupFault.get() },
       sessionsFault: sessionsFault.get(),
+      runningFault: runningFault.get(),
       off: faults
         .get()
         .toList()

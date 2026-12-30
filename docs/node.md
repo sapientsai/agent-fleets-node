@@ -18,12 +18,13 @@ fleet-node join https://hub.example <token> --host box-a
 fleet-node run      # until ctrl-c
 fleet-node status   # what it may do, and how its last request went
 fleet-node inventory   # what this machine has, since when and where
+fleet-node running     # which agent programs run now
 ```
 
 - **`--host` is the name that the hub made the token for.** Left out, it is the machine's own name, in small letters.
 - **The address starts with `https://`.** Only a hub on this same machine may use `http://`.
 - **To join again,** use a new token. The policy that is there stays as it is, and a node that runs needs no restart.
-- **Exit code:** 0 when it went well, 1 when this machine has not joined or could not, 2 for a wrong command. `inventory` gives 1 when there is nothing to read.
+- **Exit code:** 0 when it went well, 1 when this machine has not joined or could not, 2 for a wrong command. `inventory` gives 1 when there is nothing to read. `running` gives 0 also when none runs, and 1 when it could not look at all of them.
 - **The token is on the command line,** so it can stay in your shell's history. By then it has been used.
 
 ## What it tells the hub
@@ -127,7 +128,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 
 **Without this file, 0.2.0 does three things by itself that 0.1.0 did not.** It keeps a history of how busy this machine is, on this machine. It tells the hub that history. And it tells the hub the release of the system, and which of a fixed list of tools are here with their versions. It mends nothing until you write a rule.
 
-**From 0.3.0 the node also keeps an inventory,** on this machine. **After 0.3.0 it also tells the hub the changes in it,** each with its date, and it finds more tools: agent programs, and what is in a user's own folders. And it keeps, on this machine only, the names of what your agent programs are set up with. See below.
+**From 0.3.0 the node also keeps an inventory,** on this machine. **After 0.3.0 it also tells the hub the changes in it,** each with its date, and it finds more tools: agent programs, and what is in a user's own folders. And it keeps, on this machine only, the names of what your agent programs are set up with, how many sessions they have, and which of them run. See below.
 
 | To turn off                                            | Write                                                     |
 | ------------------------------------------------------ | --------------------------------------------------------- |
@@ -137,6 +138,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 | The inventory, both keeping it and telling its changes | `{ "localVersion": 1, "inventory": false }`               |
 | Looking at what the agent programs are set up with     | `{ "localVersion": 1, "agentSetup": false }`              |
 | Counting the sessions of the agent programs            | `{ "localVersion": 1, "agentSessions": false }`           |
+| Noting which agent programs run                        | `{ "localVersion": 1, "agentRunning": false }`            |
 
 Then start the node again. The release of the system is still told, because there is no switch for it. The load that the hub was told before stays there, and `history.db` stays on this machine until you delete it.
 
@@ -152,6 +154,7 @@ Then start the node again. The release of the system is still told, because ther
 - **`repoDirs`** names at most 8 folders to look for git clones in, each by its full path. Without it, none is looked for. See below.
 - **`agentSetup`** is on when it is left out. The node then keeps which rule files, skills, commands, plugins and tool servers the agent programs `claude` and `codex` have, by name and hash and on this machine only. See below.
 - **`agentSessions`** is on when it is left out. The node then keeps how many sessions each agent program has, in which projects, and when the last one was active. It opens no session, and all of it stays on this machine. See below.
+- **`agentRunning`** is on when it is left out. The node then notes every 5 minutes which agent programs run, how many of each, since when, and in which folders. It keeps no word of what they were started with, and all of it stays on this machine. See below.
 - **`heal`** is the list of rules by which the machine mends itself. See below.
 - **A key that isn't known is passed over,** and `fleet-node status` names it. A file that isn't right turns all of this off, and `status` says why.
 - **No fault in it stops a sync, an order or an update.** A hub that doesn't know the history is asked again in an hour, and after any other fault the node waits a minute. A `history.db` that is broken is thrown away and made again. When it can't be used, no history is kept until the node starts again, and `status` says why.
@@ -270,6 +273,26 @@ The node keeps in which projects `claude` and `codex` have sessions, how many, a
 - **How much:** at most 2,000 folders of projects, 50,000 files and 10 seconds. When a limit is reached or a folder can't be read, nothing of that program counts as gone, and `fleet-node status` says why. It also says how many sessions are here in all.
 
 `fleet-node inventory --kind agent-sessions` shows them, the last active first.
+
+### Which agent programs run now
+
+```bash
+fleet-node running          # looks now: how many of each, since when, and in which folders
+fleet-node running --json
+```
+
+It knows `claude`, `codex`, `gemini`, `opencode` and `aider`, and shows only those of the user who asks. It needs no service and asks no hub. The node itself notes the same every 5 minutes. **It is on unless you turn it off** with `{ "localVersion": 1, "agentRunning": false }` in `local.json`. Then start the node again, and these go from the list. The command looks all the same.
+
+**No word that a program was started with is kept, shown or logged, and none of this ever leaves this machine.** Such a word can be a secret, like a key. Of each process only this is taken: which agent it is, its number, when it started, and its working folder.
+
+- **On Linux** it reads `/proc` and runs nothing. Of a command line it reads the first 4 kB at most, looks whether the first part or the script after `node`, `python`, `bash` and the like has the name of an agent, and drops the rest.
+- **On macOS** it runs `/bin/ps`, which gives the name of a program and not its script. So one that `node` or `python` runs is missed there, unless it gives itself its own name. The working folder is not known there.
+- **On another system** it is not known, and the command says so.
+- **What is kept:** the kind `agent-running`, one thing for each agent that runs, with how many as its value. In `detail` are the oldest start (`oldestAt`), at most 20 folders (`folders`), and how many more there are (`moreFolders`). When none of an agent runs any more, it goes from the list. It is never among the changes.
+- **Each process counts.** An agent that starts itself again as a second process counts as two.
+- **What the node started is left out,** such as an agent that it asks for its version. The command can't tell, so it may show such a one for a moment.
+- **When:** a minute after the start and then every 5 minutes, with no hub too. On Linux also while a job runs, on macOS not. Not while the version is on trial.
+- **How much:** at most 20,000 processes, and 2 seconds on Linux or 5 on macOS. A look that could not finish changes nothing in the list, and `fleet-node status` says why. It also says how many ran at the last look.
 
 ### Rules by which it mends itself
 

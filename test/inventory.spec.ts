@@ -27,7 +27,20 @@ import { type Limits, type NodeStatus, openNode, statusPath } from "../src/node"
 import { pointerPath } from "../src/pointer"
 import { openStore, storePath } from "../src/store"
 import type { Look } from "../src/tools"
-import { call, fakeHub, joined, places, program, put, reading, refresh, tempHome, textOf, writePolicy } from "./fixture"
+import {
+  call,
+  fakeHub,
+  joined,
+  noProcesses,
+  places,
+  program,
+  put,
+  reading,
+  refresh,
+  tempHome,
+  textOf,
+  writePolicy,
+} from "./fixture"
 
 const HOUR = 60 * 60_000
 const DAY = 24 * HOUR
@@ -427,7 +440,7 @@ const node = async (launcher = None<number>(), local = `{"localVersion":1,"tools
   const at = Date.now()
   const read = (host: string) => Promise.resolve({ ...reading(host), at })
   const open = (limits: Partial<Limits> = { toolsMs: 0 }) =>
-    openNode({ places: p, read, launcher, systemDirs: [], limits: { tellMs: 0, ...limits } })
+    openNode({ places: p, read, launcher, systemDirs: [], processes: noProcesses(), limits: { tellMs: 0, ...limits } })
   return { hub, p, open }
 }
 /** The changes of each request that told some. */
@@ -499,6 +512,7 @@ describe("a node that keeps what the machine has", () => {
       clones: { here: 0, why: null },
       agentSetup: { here: 0, why: null },
       agentSessions: { here: 0, why: null },
+      agentRunning: { here: 0, why: null },
       off: "local.json is no good",
       notTold: null,
     })

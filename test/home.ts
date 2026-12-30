@@ -8,7 +8,8 @@ import { vi } from "vitest"
 
 import { localPath } from "../src/local"
 import { type Limits, openNode } from "../src/node"
-import { fakeHub, joined, places, put, reading, script, tempHome, writePolicy } from "./fixture"
+import type { ProcessSource } from "../src/running"
+import { fakeHub, joined, noProcesses, places, put, reading, script, tempHome, writePolicy } from "./fixture"
 
 export type Files = Readonly<Record<string, string>>
 export const write = (home: string, files: Files): string => {
@@ -19,7 +20,12 @@ export const write = (home: string, files: Files): string => {
   return home
 }
 export const homeWith = (files: Files): string => write(tempHome(), files)
-export const node = async (files: Files, more: object = {}, launcher = None<number>()) => {
+export const node = async (
+  files: Files,
+  more: object = {},
+  launcher = None<number>(),
+  processes?: Partial<ProcessSource>,
+) => {
   const hub = await fakeHub()
   const p = joined(places(), hub.url)
   const home = homeWith(files)
@@ -30,7 +36,7 @@ export const node = async (files: Files, more: object = {}, launcher = None<numb
   const read = (host: string) => Promise.resolve(reading(host))
   const open = (limits: Partial<Limits> = {}) =>
     openNode({
-      ...{ places: p, read, launcher, systemDirs: [] },
+      ...{ places: p, read, launcher, systemDirs: [], processes: processes ?? noProcesses() },
       limits: { tellMs: 0, firstLookMs: 0, clonesMs: 0, ...limits },
     })
   return { hub, p, home, open, settings }

@@ -28,7 +28,19 @@ import { keeperIn } from "../src/inventory"
 import { localIn, localPath } from "../src/local"
 import { type Limits, type NodeStatus, openNode, statusPath } from "../src/node"
 import { pointerPath } from "../src/pointer"
-import { call, fakeHub, jobOrder, joined, places, put, reading, script, tempHome, writePolicy } from "./fixture"
+import {
+  call,
+  fakeHub,
+  jobOrder,
+  joined,
+  noProcesses,
+  places,
+  put,
+  reading,
+  script,
+  tempHome,
+  writePolicy,
+} from "./fixture"
 
 afterEach(() => void vi.unstubAllEnvs())
 const A = "a1".repeat(20)
@@ -528,6 +540,7 @@ const node = async (dirs: ReadonlyArray<unknown> | undefined, more: object = {},
       read,
       launcher,
       systemDirs: [],
+      processes: noProcesses(),
       limits: { tellMs: 0, firstLookMs: 0, clonesMs: 0, ...limits },
     })
   return { hub, p, open, settings }

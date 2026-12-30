@@ -2,10 +2,11 @@
 
 ## Not released yet
 
-**After the update the node looks at your agent programs, `claude` and `codex`, unless you turn it off.** All of it stays on the machine: the hub is told none of it. `docs/node.md` says what is read.
+**After the update the node looks at your agent programs, such as `claude` and `codex`, unless you turn it off.** All of it stays on the machine: the hub is told none of it. `docs/node.md` says what is read.
 
 1. **What they are set up with:** the names of their rule files, skills, commands, subagents, plugins and tool servers, with a hash or a version. It keeps nothing of what is in those files. `"agentSetup": false` in `local.json` turns it off.
 2. **How many sessions they have,** in which projects, how large, and when the last one was active. It never opens a session. `"agentSessions": false` turns it off.
+3. **Which of them run,** noted every 5 minutes: how many, since when, and on Linux in which folders. It keeps no word that they were started with. `"agentRunning": false` turns it off.
 
 **And it tells the hub two things that 0.3.0 did not.**
 
@@ -18,6 +19,7 @@
 - Added: `fleet-node status` tells how many things are here now.
 - Added: the node can keep a list of the git clones on its machine, each with its branch and whether its commits are at its remote. **It does nothing until you name folders** with `"repoDirs"` in `local.json`. It runs no `git`, and nothing of a clone is told to the hub. `docs/node.md` says what is read.
 - Added: `fleet-node inventory --kind <kind>` gives only that kind, such as `tool`, `repo`, `agent-skill` or `agent-sessions`.
+- Added: `fleet-node running` looks which agent programs run now: `claude`, `codex`, `gemini`, `opencode` and `aider`. It needs no service and asks no hub.
 - Added: `fleet-node status` tells how many of these are here, and why the last look could not finish.
 - Changed: when one look can't be written, `fleet-node status` goes on saying so until that look is written, also when another one was.
 - Changed: a tool that is asked for its version is told not to fetch anything: mise, rustup and corepack would do that for one that isn't there yet.

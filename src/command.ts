@@ -10,7 +10,18 @@ import { type Either, Left, List, None, Option, Right, Try, type Wire } from "fu
 import { repoDirFault } from "./clones"
 import { hubIn, loadConfig, saveConfig } from "./config"
 import { isHigh, JOIN_VERSION, joinAnswerIn, joinRequestIn } from "./contract"
-import { AGENT_PLUGIN, AGENT_SERVER, type Fact, type Item, readFacts, readItems, REPO, SESSIONS, SETUP } from "./facts"
+import {
+  AGENT_PLUGIN,
+  AGENT_SERVER,
+  type Fact,
+  type Item,
+  readFacts,
+  readItems,
+  REPO,
+  RUNNING,
+  SESSIONS,
+  SETUP,
+} from "./facts"
 import { because, jsonIn, makeOwnDir, type Places, placesIn, readOwn } from "./files"
 import { shown, toolDirFault } from "./find"
 import { folderFault } from "./folders"
@@ -23,6 +34,7 @@ import { log } from "./log"
 import { type NodeStatus, runNode, statusPath } from "./node"
 import { loadOutbox } from "./outbox"
 import { firstPolicy, loadPolicy, policyPath } from "./policy"
+import { type AgentRunning, byAgent, lookAtRunning, type ProcessSource, type RunningLook } from "./running"
 import { unitHints, type UnitKind, unitText } from "./units"
 
 const USAGE = `fleet-node join <hub-url> <token> [--host <name>]   join a hub, with a token that it gave for this machine
@@ -31,8 +43,9 @@ fleet-node status                                  what this node may do, and ho
 fleet-node inventory [--json]                      what this machine has, since when and where. It asks no hub
                      [--kind <kind>]               only that kind: os, program, tool, repo, agent-rule,
                                                    agent-skill, agent-command, agent-subagent, agent-plugin,
-                                                   agent-server or agent-sessions
+                                                   agent-server, agent-sessions or agent-running
                      --changes [--since <days>]    each change of that, the newest first
+fleet-node running [--json]                        which agent programs run now. It asks no hub and looks for itself
 fleet-node install [--set-current]                 put this version and its launcher in ~/.local/lib/fleet-node
 fleet-node units --systemd | --launchd             print a file that keeps it running, and say where to save it
                  [--node <path>]                   with this Node in it, by its full path
@@ -189,8 +202,8 @@ const lookedLine = (what: string, looked: Option<Looked>, isOn: boolean): Option
     .filter(({ here }) => isOn || here > 0)
     .map(({ here, why }) =>
       Option(why).fold(
-        () => `${what} here now: ${here}`,
-        (w) => `${what} here now: ${here}. The last look could not finish: ${w}`,
+        () => `${what}: ${here}`,
+        (w) => `${what}: ${here}. The last look could not finish: ${w}`,
       ),
     )
 const healLines = ({ heal }: NodeStatus): ReadonlyArray<string> => {
@@ -262,20 +275,25 @@ const status = (places: Places, out: Out): number => {
         out(`inventory ${inventoryLine(s)}`)
         const isOn = (of: (l: Local) => boolean): boolean => local.toOption().exists((l) => l.inventory && of(l))
         lookedLine(
-          "git clones",
+          "git clones here now",
           Option(s.inventory?.clones),
           isOn((l) => l.repoDirs.length > 0),
         ).forEach((line) => out(`clones    ${line}`))
         lookedLine(
-          "rule files, skills and the like of agent programs",
+          "rule files, skills and the like of agent programs here now",
           Option(s.inventory?.agentSetup),
           isOn((l) => l.agentSetup),
         ).forEach((line) => out(`agents    ${line}`))
         lookedLine(
-          "sessions of agent programs",
+          "sessions of agent programs here now",
           Option(s.inventory?.agentSessions),
           isOn((l) => l.agentSessions),
         ).forEach((line) => out(`sessions  ${line}`))
+        lookedLine(
+          "agent programs that ran at the last look",
+          Option(s.inventory?.agentRunning),
+          isOn((l) => l.agentRunning),
+        ).forEach((line) => out(`running   ${line}`))
         healLines(s).forEach((line) => out(`heal      ${line}`))
       },
     )
@@ -345,6 +363,18 @@ const sessionsRow = ({ kind, name, value, detail }: Item): ReadonlyArray<string>
   ...[kind, shown(name), value === "1" ? "1 session" : `${shown(value ?? "no")} sessions`],
   ...[`last active ${timeOf(numberOf(detail.lastAt))}`, sizeOf(numberOf(detail.bytes))],
 ]
+const runningTexts = (count: string, oldestAt: Option<number>): ReadonlyArray<string> => [
+  `${count} running`,
+  oldestAt.fold(
+    () => "start not known",
+    (at) => `${count === "1" ? "since" : "the oldest since"} ${timeOf(at)}`,
+  ),
+]
+const runningRow = ({ kind, name, value, detail, seenAt }: Item): ReadonlyArray<string> => [
+  ...[kind, shown(name)],
+  ...runningTexts(shown(value ?? "no"), Option(detail.oldestAt).map(numberOf)),
+  seenText(seenAt),
+]
 /** The type of a tool server stands where another thing has its value. */
 const setupRow = ({ kind, name, value, detail, since, seenAt }: Item): ReadonlyArray<string> => [
   ...[kind, shown(name)],
@@ -372,9 +402,13 @@ const hereText = (items: ReadonlyArray<Item>, isJson: boolean): string => {
   // Apart, or the long name of one would push the columns of all the rest to the right.
   const [clones, rest] = List(items).partition((i) => i.kind === REPO)
   const [setup, more] = rest.partition((i) => SETUP.includes(i.kind))
-  const [sessions, others] = more.partition((i) => i.kind === SESSIONS)
+  const [sessions, most] = more.partition((i) => i.kind === SESSIONS)
+  const [running, others] = most.partition((i) => i.kind === RUNNING)
   const newestFirst = sessions.sortBy((i) => -numberOf(i.detail.lastAt))
-  return [others.map(itemRow), setup.map(setupRow), newestFirst.map(sessionsRow), clones.map(cloneRow)]
+  return [
+    ...[others.map(itemRow), running.map(runningRow), setup.map(setupRow)],
+    ...[newestFirst.map(sessionsRow), clones.map(cloneRow)],
+  ]
     .map((rows) => tableOf(rows.toArray()))
     .filter((table) => table !== "")
     .join("\n")
@@ -396,6 +430,36 @@ const inventory = (places: Places, { isJson, isChanges, days, kind }: Asked, out
     (said) => {
       out(said)
       return 0
+    },
+  )
+}
+
+const agentText = ({ agent, count, oldestAt, folders, moreFolders }: AgentRunning): string =>
+  [
+    [agent, ...runningTexts(String(count), oldestAt)].join("  "),
+    ...folders.map((folder) => `  ${folder}`),
+    ...(moreFolders > 0 ? [`  and ${moreFolders} more folders`] : []),
+  ].join("\n")
+const runningText = ({ at, found }: RunningLook, isJson: boolean): string => {
+  const agents = byAgent(found)
+  if (isJson) {
+    const running = agents.map(({ oldestAt, ...rest }) => ({ ...rest, oldestAt: oldestAt.orNull() }))
+    return JSON.stringify({ runningVersion: 1, at, running }, null, 2)
+  }
+  return agents.length === 0 ? "no agent program runs" : agents.map(agentText).join("\n")
+}
+/** Looks for itself, so it needs no service, and is right at that moment. */
+const running = async (isJson: boolean, processes: Partial<ProcessSource>, out: Out): Promise<number> => {
+  const look = await lookAtRunning(Date.now(), () => true, new AbortController().signal, processes).look
+  return look.fold(
+    () => fails(1, "it could not be looked at"),
+    (seen) => {
+      const code = seen.why.fold(
+        () => 0,
+        (why) => fails(1, `not all could be looked at: ${why}`),
+      )
+      if (code === 0 || seen.found.length > 0) out(runningText(seen, isJson))
+      return code
     },
   )
 }
@@ -451,6 +515,8 @@ export const nodeCommand = async (
   out: Out = (text) => void process.stdout.write(`${text}\n`),
   /** The file that runs. Its package is what `install` copies. */
   program: string = String(process.argv[1]),
+  /** Given only by tests. */
+  processes: Partial<ProcessSource> = {},
 ): Promise<number> => {
   const parsed = Try(() =>
     parseArgs({
@@ -486,7 +552,8 @@ export const nodeCommand = async (
     (values.root === true && values.sudoers !== true) ||
     (values.node !== undefined && values.systemd !== true && values.launchd !== true) ||
     (values["set-current"] === true && command !== "install") ||
-    ((values.json === true || values.changes === true || values.kind !== undefined) && command !== "inventory") ||
+    ((values.changes === true || values.kind !== undefined) && command !== "inventory") ||
+    (values.json === true && command !== "inventory" && command !== "running") ||
     (values.since !== undefined && values.changes !== true)
   if (isStray) return fails(2, `that is no command of this program\n${USAGE}`)
   if (command === "join") return joinHub(places, rest, Option(values.host), out)
@@ -496,6 +563,7 @@ export const nodeCommand = async (
       Promise.resolve(installThis(places, program, values["set-current"] === true, out)),
     )
   if (command === "status") return status(places, out)
+  if (command === "running") return running(values.json === true, processes, out)
   if (command === "inventory") {
     const isDays = values.since === undefined || /^[1-9]\d{0,4}$/.test(values.since)
     if (!isDays) return fails(2, "--since needs a whole number of days, from 1 to 99999")
