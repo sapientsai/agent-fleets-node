@@ -45,7 +45,13 @@ vi.mock("../src/inventory", async (load) => {
       runs: () => call("runs", undefined),
       toTell: () => call("toTell", None()),
       state: () =>
-        call("stateOfIt", { kept: 0, changedAt: None<number>(), off: None<string>(), notTold: None<string>() }),
+        call("stateOfIt", {
+          kept: 0,
+          changedAt: None<number>(),
+          here: 0,
+          off: None<string>(),
+          notTold: None<string>(),
+        }),
       close: () => call("closeIt", undefined),
     }
   }

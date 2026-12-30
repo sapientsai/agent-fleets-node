@@ -101,6 +101,8 @@ export type NodeStatus = Wire<{
     readonly changedAt: number | null
     readonly off: string | null
     readonly notTold?: string | null
+    /** How many things are here now. 0.3.0 doesn't write it either. */
+    readonly here?: number
   }
   readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
 }>
@@ -119,6 +121,7 @@ export type NodeOptions = {
   readonly leave?: () => void
   /** Given only by tests, and so are the limits. */
   readonly tools?: RootTools
+  readonly systemDirs?: ReadonlyArray<string>
   readonly limits?: Partial<Limits>
 }
 export type FleetNode = {
@@ -172,6 +175,7 @@ export const openNode = ({
   confirm = () => undefined,
   leave = () => undefined,
   tools = ROOT_TOOLS,
+  systemDirs,
   limits: given,
 }: NodeOptions): FleetNode => {
   const limits = { ...LIMITS, ...given }
@@ -288,11 +292,15 @@ export const openNode = ({
   const lookAtTools = (): void => {
     if (lookingAtTools.get().isSome() || performance.now() < nextTools.get() || !mayLook()) return
     const isOn = local.get().exists((l) => l.tools)
-    const look = takeInventory(now(), isOn, mayLook, noMoreTools.signal).then(
+    const more = local.get().fold(
+      () => [],
+      (l) => l.toolDirs,
+    )
+    const look = takeInventory(now(), isOn, mayLook, noMoreTools.signal, { more, system: systemDirs }).then(
       (found) => {
         found.forEach((has) => {
           nextTools.set(performance.now() + limits.toolsMs)
-          telling.has(has)
+          telling.has(has.inventory)
           withInventory((i) => i.saw(has))
         })
         lookingAtTools.set(None())
@@ -750,10 +758,11 @@ export const openNode = ({
         .flatMap((i) => Try(() => i.state()).toOption())
         .fold(
           () => ({}),
-          ({ kept, changedAt, off, notTold }) => ({
+          ({ kept, changedAt, here, off, notTold }) => ({
             inventory: {
               kept,
               changedAt: changedAt.orNull(),
+              here,
               off: off.orNull(),
               notTold: notTold.orElse(telling.changesFault).orNull(),
             },

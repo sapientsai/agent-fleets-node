@@ -16,7 +16,9 @@ const written = (text: string, mode = 0o600) => {
 describe("local.json", () => {
   it("is not needed: then history, tools and inventory are on, and there are no rules", () => {
     const p = places()
-    expect(loadLocal(p).orThrow()).toEqual({ history: true, tools: true, inventory: true, heal: [], unknown: [] })
+    expect(loadLocal(p).orThrow()).toEqual({
+      ...{ history: true, tools: true, inventory: true, toolDirs: [], toolDirFaults: [], heal: [], unknown: [] },
+    })
     expect(existsSync(p.config)).toBe(false)
   })
   it("turns each of them off, and what it leaves out is on", () => {
@@ -29,6 +31,23 @@ describe("local.json", () => {
     expect(localIn({ localVersion: 1, tools: false, heal: [{ name: "x" }] }).orThrow()).toMatchObject({
       ...{ history: true, tools: false, heal: [{ name: "x" }] },
     })
+  })
+  it("names folders for the tools, and a bad one turns nothing else off", () => {
+    const dirs = (toolDirs: unknown) => {
+      const { toolDirs: good, toolDirFaults, ...rest } = localIn({ localVersion: 1, tools: true, toolDirs }).orThrow()
+      expect(rest).toEqual({ history: true, tools: true, inventory: true, heal: [], unknown: [] })
+      return [good, toolDirFaults]
+    }
+    const eight = Array.from({ length: 8 }, (_, i) => `/srv/tools-${i}`)
+    expect(dirs(eight)).toEqual([eight, []])
+    expect(dirs([])).toEqual([[], []])
+    const no = "it is not a full path"
+    expect(dirs(["/a", "~/b", 1, "/c:/d", "/e\u001b[2J", "", "/f"])).toEqual([
+      ["/a", "/f"],
+      [1, 2, 3, 4, 5].map((i) => `toolDirs[${i}]: ${no}`),
+    ])
+    for (const bad of [[...eight, "/one-more"], "/a", null, {}, 1])
+      expect(dirs(bad)).toEqual([[], ["toolDirs: it is not a list of at most 8 folders"]])
   })
   it("may have keys that this version doesn't know, and only plain names are told", () => {
     const v = { localVersion: 1, later: 1, "\u001b[2J": 1, [`a${"b".repeat(63)}`]: 1 }
