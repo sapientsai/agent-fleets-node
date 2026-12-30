@@ -33,12 +33,13 @@ export type Sight = Fact & {
   /** The value of the item. Only for one that changes too often to have its dates kept is it not that of the fact. */
   readonly now: Option<string>
 }
-/** How many changes are kept, when the newest was seen, and how many things and how many git clones are here. */
+/** How many changes are kept, when the newest was seen, and how many things are here, and of these the git clones and an agent's. */
 export type FactCount = {
   readonly kept: number
   readonly changedAt: Option<number>
   readonly here: number
   readonly clones: number
+  readonly setup: number
 }
 export type Facts = {
   /** The newest of each kind and name. */
@@ -50,6 +51,8 @@ export type Facts = {
    * nothing.
    */
   readonly add: (facts: ReadonlyArray<Fact>, seen?: ReadonlyArray<Sight>) => Either<Error, void>
+  /** Takes away what is here of these kinds, and lets the changes be: nobody looked, so nobody knows that they went. */
+  readonly forget: (kinds: ReadonlyArray<string>) => Either<Error, void>
   readonly count: () => FactCount
   readonly close: () => void
 }
@@ -57,6 +60,16 @@ export type Facts = {
 export const MOST_FACTS = 10_000
 /** The kind of a git clone. */
 export const REPO = "repo"
+/** What an agent program is set up with. */
+export const AGENT_RULE = "agent-rule"
+export const AGENT_SKILL = "agent-skill"
+export const AGENT_COMMAND = "agent-command"
+export const AGENT_SUBAGENT = "agent-subagent"
+export const AGENT_PLUGIN = "agent-plugin"
+export const AGENT_SERVER = "agent-server"
+export const SETUP: ReadonlyArray<string> = [
+  ...[AGENT_RULE, AGENT_SKILL, AGENT_COMMAND, AGENT_SUBAGENT, AGENT_PLUGIN, AGENT_SERVER],
+]
 const DB_VERSION = 1
 const ITEM = `
   CREATE TABLE item (
@@ -77,8 +90,9 @@ const DATED = ["os", "program", "tool"]
 const KEYS = "at, kind, name, value, there"
 /** The rows that say how things are now. */
 const NEWEST = "SELECT max(seq) FROM fact GROUP BY kind, name"
-/** They are never dropped, but for a clone that went away: clones come and go under ever new names, and would fill the file. */
-const KEPT = `SELECT seq FROM fact WHERE seq IN (${NEWEST}) AND NOT (kind = '${REPO}' AND there = 0)`
+const IN_SETUP = `kind IN (${SETUP.map((k) => `'${k}'`).join(", ")})`
+/** They are never dropped, but for a clone or a thing of an agent that went away: these come and go under ever new names, and would fill the file. */
+const KEPT = `SELECT seq FROM fact WHERE seq IN (${NEWEST}) AND NOT (there = 0 AND (kind = '${REPO}' OR ${IN_SETUP}))`
 const OF_KINDS = "kind IN (SELECT value FROM json_each(?))"
 /** Counted only among the kinds that are wanted, or the others would push them out. */
 const LAST = `SELECT seq FROM fact WHERE ${OF_KINDS} ORDER BY seq DESC LIMIT ?`
@@ -165,13 +179,16 @@ const factsOf = (db: DatabaseSync): Facts => ({
         })
       }),
     ).toEither(whyOf),
+  forget: (kinds) =>
+    Try(() => void db.prepare(`DELETE FROM item WHERE ${OF_KINDS}`).run(JSON.stringify(kinds))).toEither(whyOf),
   count: () =>
     Try(() => ({
       kept: numberIn(db, "SELECT count(*) FROM fact"),
       changedAt: Option(db.prepare("SELECT at FROM fact ORDER BY seq DESC LIMIT 1").get()?.at).map(Number),
       here: numberIn(db, "SELECT count(*) FROM item"),
       clones: numberIn(db, `SELECT count(*) FROM item WHERE kind = '${REPO}'`),
-    })).getOrElse(() => ({ kept: 0, changedAt: None(), here: 0, clones: 0 })),
+      setup: numberIn(db, `SELECT count(*) FROM item WHERE ${IN_SETUP}`),
+    })).getOrElse(() => ({ kept: 0, changedAt: None(), here: 0, clones: 0, setup: 0 })),
   close: () => void Try(() => db.close()),
 })
 const FILE: DbFile<Facts> = {

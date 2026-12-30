@@ -34,7 +34,7 @@ export const versionIn = (text: string): Option<string> =>
     .map((v) => v.replace(/[.+-]+$/, ""))
     .filter((v) => v.length <= LONGEST)
 
-const homeNow = (): string => process.env.HOME ?? homedir()
+export const homeNow = (): string => process.env.HOME ?? homedir()
 /** None when it didn't end with 0, or took too long. A name can be there without its tool. */
 const ask = (
   name: string,

@@ -51,6 +51,8 @@ export const toolDirFault = (dir: string): Option<string> =>
     (e) => Option(because(e).message),
     (s) => (s.isDirectory() ? rightsFault(s) : Option("it is not a folder")),
   )
+/** With no sign in it that a terminal would act on. */
+export const shown = (text: string): string => text.replace(/[\p{Cc}\p{Cf}]/gu, "?")
 /** One that a terminal can show. */
 export const isShownPath = (v: unknown): v is string =>
   typeof v === "string" && v.length <= 1024 && isAbsolute(v) && !/[\p{Cc}\p{Cf}]/u.test(v)

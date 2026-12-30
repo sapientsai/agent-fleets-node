@@ -29,6 +29,8 @@ export const tempHome = (): string => {
   undo.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
   return dir
 }
+/** No test looks at what the agent programs of this machine's own user are set up with. */
+process.env.HOME = tempHome()
 export const places = (): Places => placesIn(tempHome())
 export const put = (path: string, text: string, mode = 0o600): void => writeFileSync(path, text, { mode })
 type JobFile = { readonly command: ReadonlyArray<string>; readonly cwd: string; readonly timeoutSec: number }

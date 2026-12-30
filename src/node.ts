@@ -44,9 +44,10 @@ import { loadOutbox, saveOutbox } from "./outbox"
 import { askForSwitch, loadPointer, type Pointer } from "./pointer"
 import { type Job, loadPolicy, mayDo, type Policy } from "./policy"
 import { helperVersion, isUpdating, ROOT_TOOLS, rootFault, type RootTools, runRoot } from "./root"
+import { lookAtSetup, SETUP_LIMITS, type SetupLimits } from "./setup"
 import { dropVersion, FETCH_MS, keepOnly, stage } from "./stage"
 import { openTelling, TELLING_LIMITS, type TellingLimits } from "./telling"
-import { takeInventory } from "./tools"
+import { homeNow, takeInventory } from "./tools"
 import { forgetUpdate, noteUpdate, updateNoted } from "./updating"
 import { compareVersions } from "./version"
 
@@ -71,18 +72,21 @@ export type Limits = {
   readonly toolsMs: number
   /** When it is first looked at with no word from the hub. */
   readonly firstLookMs: number
-  /** How often git clones are looked for, and how much one look may take. */
+  /** How often git clones are looked for and then what the agent programs have, and how much one look at each may take. */
   readonly clonesMs: number
   readonly clones: CloneLimits
+  readonly setup: SetupLimits
 } & TellingLimits
 const LIMITS: Limits = {
   ...{ updateMs: OS_UPDATE_MOST_MS, commandMs: RUN_COMMAND_MOST_MS, graceMs: 30_000 },
   ...{ rebootMs: 30_000, quietMs: 5 * 60_000, fetchMs: FETCH_MS, stagedMs: 10_000 },
   ...{ historyMs: WRITE_EVERY_MS, toolsMs: 6 * 60 * 60_000, firstLookMs: 60_000 },
-  ...{ clonesMs: 60 * 60_000, clones: CLONE_LIMITS },
+  ...{ clonesMs: 60 * 60_000, clones: CLONE_LIMITS, setup: SETUP_LIMITS },
   ...TELLING_LIMITS,
 }
 
+/** `noted` is true when the look came to its end, and `over` is there once nothing of it goes on. */
+type Hourly = { readonly noted: Promise<boolean>; readonly over: Promise<void> }
 /** Why no rule counts, or how each is doing. */
 type HealNow = Wire<{ readonly off: string | null; readonly rules: ReadonlyArray<HealStatus> }>
 export type NodeStatus = Wire<{
@@ -110,6 +114,8 @@ export type NodeStatus = Wire<{
     readonly here?: number
     /** How many of them are git clones, and why the last look for those could not finish. Nor this. */
     readonly clones?: { readonly here: number; readonly why: string | null }
+    /** The same of what the agent programs are set up with. Nor this. */
+    readonly agentSetup?: { readonly here: number; readonly why: string | null }
   }
   readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
 }>
@@ -245,8 +251,9 @@ export const openNode = ({
   const lookingAtTools = Ref(None<Promise<void>>())
   const nextTools = Ref(0)
   /** Until nothing of it goes on, also not a read that never ends. */
-  const lookingForClones = Ref(None<Promise<void>>())
+  const lookingHourly = Ref(None<Promise<void>>())
   const nextClones = Ref(0)
+  const nextSetup = Ref(0)
   /** The rules, or why there are none that count. */
   const healing = Ref(None<Either<Error, Healing>>())
   /** Runs one of a rule's jobs as the one thing that runs, so that an order that comes meanwhile waits its turn. */
@@ -354,29 +361,65 @@ export const openNode = ({
   const lookAnyway = (): void => {
     if (history.get().isSome() && performance.now() - beganAt >= limits.firstLookMs) lookAtTools()
   }
-  /** The same for git clones, of which no hub ever hears. With no folder named it only takes out those of before. */
-  const lookAtClones = (): void => {
+  const lookForClonesNow = ({ repoDirs, repoDirFaults }: Local): Hourly => {
+    const { look, over } = lookForClones(now(), repoDirs, mayLook, noMoreTools.signal, { limits: limits.clones })
+    const noted = look.then((seen) => {
+      seen.forEach((found) => withInventory((i) => i.sawClones(found, repoDirs, repoDirFaults.length === 0)))
+      return seen.isSome()
+    })
+    return { noted, over }
+  }
+  const lookAtSetupNow = ({ agentSetup }: Local): Hourly => {
+    if (!agentSetup) return NOTHING
+    const { look, over } = lookAtSetup(now(), homeNow(), mayLook, noMoreTools.signal, { limits: limits.setup })
+    const noted = look.then((seen) => {
+      seen.forEach((found) => withInventory((i) => i.sawSetup(found)))
+      return seen.isSome()
+    })
+    return { noted, over }
+  }
+  const NOTHING: Hourly = { noted: Promise.resolve(true), over: Promise.resolve() }
+  /** Does it when its time has come. One that was put off is done again soon. A fault in it is said, and is no reason for that. */
+  const onceAnHour = (what: string, next: Ref<number>, begin: () => Hourly): Hourly => {
+    if (performance.now() < next.get()) return NOTHING
+    const failed = (e: Error): boolean => {
+      log.warn(`${what} can't be looked at: ${because(e).message}`)
+      return true
+    }
+    const { noted, over } = Try(begin).fold<Hourly>(
+      (e) => ({ noted: Promise.resolve(failed(e)), over: Promise.resolve() }),
+      (begun) => begun,
+    )
+    return {
+      noted: noted
+        .catch((e: unknown) => failed(e as Error))
+        .then((isDone) => {
+          if (isDone) next.set(performance.now() + limits.clonesMs)
+          return isDone
+        }),
+      over: over.catch(() => undefined),
+    }
+  }
+  /**
+   * The same for git clones, and then for what the agent programs are set up with. No hub ever hears of either. With no folder named,
+   * the first only takes out the clones of before.
+   */
+  const lookHourly = (): void => {
     // On trial `local` is not read yet, so there is nothing to look for.
     if (performance.now() - beganAt < limits.firstLookMs) return
-    if (lookingForClones.get().isSome() || performance.now() < nextClones.get() || !mayLook()) return
+    if (lookingHourly.get().isSome() || performance.now() < Math.min(nextClones.get(), nextSetup.get()) || !mayLook())
+      return
     local
       .get()
       .filter((l) => l.inventory)
-      .forEach(({ repoDirs, repoDirFaults }) => {
-        const { look, over } = lookForClones(now(), repoDirs, mayLook, noMoreTools.signal, { limits: limits.clones })
-        const noted = look.then(
-          (seen) =>
-            seen.forEach((found) => {
-              nextClones.set(performance.now() + limits.clonesMs)
-              withInventory((i) => i.sawClones(found, repoDirs, repoDirFaults.length === 0))
-            }),
-          (e: unknown) => {
-            nextClones.set(performance.now() + limits.clonesMs)
-            log.warn(`git clones can't be looked for: ${because(e as Error).message}`)
-          },
+      .forEach((l) => {
+        const clones = onceAnHour("git clones", nextClones, () => lookForClonesNow(l))
+        const setup = clones.noted.then(() =>
+          onceAnHour("what the agent programs have", nextSetup, () => lookAtSetupNow(l)),
         )
-        lookingForClones.set(Option(noted))
-        void Promise.allSettled([noted, over]).then(() => lookingForClones.set(None()))
+        const noted = setup.then((s) => s.noted).then(() => undefined)
+        lookingHourly.set(Option(noted))
+        void Promise.all([noted, clones.over, setup.then((s) => s.over)]).then(() => lookingHourly.set(None()))
       })
   }
   /** After a good sync. Nothing waits for it. */
@@ -424,6 +467,7 @@ export const openNode = ({
     Try(() => history.set(Option(startHistory()))).fold(broke, () => undefined)
     inventory.set(Option(Try(startInventory).getOrElse(() => noInventory("it could not be started"))))
     withInventory((i) => i.runs(PROGRAM_VERSION, now()))
+    if (local.get().exists((l) => !l.agentSetup)) withInventory((i) => i.forgetSetup())
     healing.set(
       Option(
         Try(startHealing).fold<Either<Error, Healing>>(
@@ -793,12 +837,13 @@ export const openNode = ({
         .flatMap((i) => Try(() => i.state()).toOption())
         .fold(
           () => ({}),
-          ({ kept, changedAt, here, clones, clonesFault, off, notTold }) => ({
+          ({ kept, changedAt, here, clones, clonesFault, setup, setupFault, off, notTold }) => ({
             inventory: {
               kept,
               changedAt: changedAt.orNull(),
               here,
               clones: { here: clones, why: clonesFault.orNull() },
+              agentSetup: { here: setup, why: setupFault.orNull() },
               off: off.orNull(),
               notTold: notTold.orElse(telling.changesFault).orNull(),
             },
@@ -846,7 +891,7 @@ export const openNode = ({
   const sync = async (): Promise<void> => {
     await syncOnce()
     lookAnyway()
-    lookAtClones()
+    lookHourly()
     withHealing((h) => h.next())
   }
   const syncOnce = async (): Promise<void> => {
@@ -883,7 +928,7 @@ export const openNode = ({
     )
     await telling.close()
     await lookingAtTools.get().getOrElse(() => Promise.resolve())
-    await lookingForClones.get().getOrElse(() => Promise.resolve())
+    await lookingHourly.get().getOrElse(() => Promise.resolve())
   }
   start()
   void policyNow()
