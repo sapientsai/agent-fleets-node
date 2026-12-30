@@ -129,6 +129,7 @@ describe.each([
               here: 1,
               clones: { here: 0, why: null },
               agentSetup: { here: 0, why: null },
+              agentSessions: { here: 0, why: null },
               off: null,
               notTold: null,
             },

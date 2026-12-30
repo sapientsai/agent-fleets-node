@@ -10,7 +10,7 @@ import { type Either, Left, List, None, Option, Right, Try, type Wire } from "fu
 import { repoDirFault } from "./clones"
 import { hubIn, loadConfig, saveConfig } from "./config"
 import { isHigh, JOIN_VERSION, joinAnswerIn, joinRequestIn } from "./contract"
-import { AGENT_PLUGIN, AGENT_SERVER, type Fact, type Item, readFacts, readItems, REPO, SETUP } from "./facts"
+import { AGENT_PLUGIN, AGENT_SERVER, type Fact, type Item, readFacts, readItems, REPO, SESSIONS, SETUP } from "./facts"
 import { because, jsonIn, makeOwnDir, type Places, placesIn, readOwn } from "./files"
 import { shown, toolDirFault } from "./find"
 import { folderFault } from "./folders"
@@ -30,7 +30,8 @@ fleet-node run                                     ask the hub every 10 seconds,
 fleet-node status                                  what this node may do, and how its last request went
 fleet-node inventory [--json]                      what this machine has, since when and where. It asks no hub
                      [--kind <kind>]               only that kind: os, program, tool, repo, agent-rule,
-                                                   agent-skill, agent-command, agent-subagent, agent-plugin or agent-server
+                                                   agent-skill, agent-command, agent-subagent, agent-plugin,
+                                                   agent-server or agent-sessions
                      --changes [--since <days>]    each change of that, the newest first
 fleet-node install [--set-current]                 put this version and its launcher in ~/.local/lib/fleet-node
 fleet-node units --systemd | --launchd             print a file that keeps it running, and say where to save it
@@ -270,6 +271,11 @@ const status = (places: Places, out: Out): number => {
           Option(s.inventory?.agentSetup),
           isOn((l) => l.agentSetup),
         ).forEach((line) => out(`agents    ${line}`))
+        lookedLine(
+          "sessions of agent programs",
+          Option(s.inventory?.agentSessions),
+          isOn((l) => l.agentSessions),
+        ).forEach((line) => out(`sessions  ${line}`))
         healLines(s).forEach((line) => out(`heal      ${line}`))
       },
     )
@@ -300,7 +306,7 @@ const tableOf = (rows: ReadonlyArray<ReadonlyArray<string>>): string =>
 /** What stands there for a thing that has no value, by its kind. */
 const NO_VALUE: Readonly<Partial<Record<string, string>>> = {
   ...Object.fromEntries(SETUP.map((kind) => [kind, "over 1 MB"])),
-  ...{ [REPO]: "came", [AGENT_SERVER]: "came", [AGENT_PLUGIN]: "no version" },
+  ...{ [REPO]: "came", [SESSIONS]: "came", [AGENT_SERVER]: "came", [AGENT_PLUGIN]: "no version" },
 }
 const valueOf = ({ kind, value, there }: Pick<Fact, "kind" | "value" | "there">): string =>
   there ? (value ?? NO_VALUE[kind] ?? "gave no version") : "went away"
@@ -324,6 +330,21 @@ const cloneRow = ({ kind, name, value, detail, seenAt }: Item): ReadonlyArray<st
   ...[kind, shown(name), shown(value ?? "no branch")],
   ...[STANDS[String(detail.upstream)] ?? "its remote is not known", seenText(seenAt)],
 ]
+const numberOf = (v: unknown): number => (typeof v === "number" ? v : 0)
+const UNITS = [
+  { least: 1e9, unit: "GB" },
+  { least: 1e6, unit: "MB" },
+  { least: 1e3, unit: "kB" },
+]
+const sizeOf = (bytes: number): string =>
+  Option(UNITS.find((u) => bytes >= u.least)).fold(
+    () => `${bytes} bytes`,
+    ({ least, unit }) => `${(bytes / least).toFixed(1)} ${unit}`,
+  )
+const sessionsRow = ({ kind, name, value, detail }: Item): ReadonlyArray<string> => [
+  ...[kind, shown(name), value === "1" ? "1 session" : `${shown(value ?? "no")} sessions`],
+  ...[`last active ${timeOf(numberOf(detail.lastAt))}`, sizeOf(numberOf(detail.bytes))],
+]
 /** The type of a tool server stands where another thing has its value. */
 const setupRow = ({ kind, name, value, detail, since, seenAt }: Item): ReadonlyArray<string> => [
   ...[kind, shown(name)],
@@ -332,7 +353,11 @@ const setupRow = ({ kind, name, value, detail, since, seenAt }: Item): ReadonlyA
       ? shown(detail.type)
       : "of no known type"
     : shown(valueOf({ kind, value, there: true })),
-  ...[`since ${timeOf(since)}`, seenText(seenAt), detail.enabled === false ? "turned off" : ""],
+  ...[
+    `since ${timeOf(since)}`,
+    seenText(seenAt),
+    detail.enabled === false ? "turned off" : detail.overridden === true ? "overridden" : "",
+  ],
 ]
 const itemRow = ({ kind, name, value, detail, since, seenAt }: Item): ReadonlyArray<string> => [
   ...[kind, name, valueOf({ kind, value, there: true }), `since ${timeOf(since)}`],
@@ -346,8 +371,10 @@ const hereText = (items: ReadonlyArray<Item>, isJson: boolean): string => {
   if (items.length === 0) return "nothing is known yet"
   // Apart, or the long name of one would push the columns of all the rest to the right.
   const [clones, rest] = List(items).partition((i) => i.kind === REPO)
-  const [setup, others] = rest.partition((i) => SETUP.includes(i.kind))
-  return [others.map(itemRow), setup.map(setupRow), clones.map(cloneRow)]
+  const [setup, more] = rest.partition((i) => SETUP.includes(i.kind))
+  const [sessions, others] = more.partition((i) => i.kind === SESSIONS)
+  const newestFirst = sessions.sortBy((i) => -numberOf(i.detail.lastAt))
+  return [others.map(itemRow), setup.map(setupRow), newestFirst.map(sessionsRow), clones.map(cloneRow)]
     .map((rows) => tableOf(rows.toArray()))
     .filter((table) => table !== "")
     .join("\n")

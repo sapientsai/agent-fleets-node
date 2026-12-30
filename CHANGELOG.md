@@ -2,7 +2,10 @@
 
 ## Not released yet
 
-**After the update the node looks at what your agent programs are set up with, unless you turn it off** with `"agentSetup": false` in `local.json`. It keeps the names of the rule files, skills, commands, subagents, plugins and tool servers of `claude` and `codex`, with a hash or a version. It keeps nothing of what is in those files, and all of it stays on the machine: the hub is told none of it. `docs/node.md` says what is read.
+**After the update the node looks at your agent programs, `claude` and `codex`, unless you turn it off.** All of it stays on the machine: the hub is told none of it. `docs/node.md` says what is read.
+
+1. **What they are set up with:** the names of their rule files, skills, commands, subagents, plugins and tool servers, with a hash or a version. It keeps nothing of what is in those files. `"agentSetup": false` in `local.json` turns it off.
+2. **How many sessions they have,** in which projects, how large, and when the last one was active. It never opens a session. `"agentSessions": false` turns it off.
 
 **And it tells the hub two things that 0.3.0 did not.**
 
@@ -14,7 +17,7 @@
 - Added: `"toolDirs"` in `local.json` names up to 8 more folders to look for tools in. A folder that is not on the `PATH` is passed over when others can write to it. `docs/node.md` has the rules.
 - Added: `fleet-node status` tells how many things are here now.
 - Added: the node can keep a list of the git clones on its machine, each with its branch and whether its commits are at its remote. **It does nothing until you name folders** with `"repoDirs"` in `local.json`. It runs no `git`, and nothing of a clone is told to the hub. `docs/node.md` says what is read.
-- Added: `fleet-node inventory --kind <kind>` gives only that kind, such as `tool`, `repo` or `agent-skill`.
+- Added: `fleet-node inventory --kind <kind>` gives only that kind, such as `tool`, `repo`, `agent-skill` or `agent-sessions`.
 - Added: `fleet-node status` tells how many of these are here, and why the last look could not finish.
 - Changed: when one look can't be written, `fleet-node status` goes on saying so until that look is written, also when another one was.
 - Changed: a tool that is asked for its version is told not to fetch anything: mise, rustup and corepack would do that for one that isn't there yet.

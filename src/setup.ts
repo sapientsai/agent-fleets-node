@@ -3,10 +3,9 @@
  * hashes come out of here, because what is in these files is its owner's, and some of it is secret. No message repeats any of it.
  */
 import { createHash } from "node:crypto"
-import { constants, type Stats } from "node:fs"
-import { type FileHandle, lstat, opendir, stat } from "node:fs/promises"
-import { join } from "node:path"
-import { setTimeout as wait } from "node:timers/promises"
+import { constants, type Dirent, type Stats } from "node:fs"
+import { type FileHandle, stat } from "node:fs/promises"
+import { join, relative } from "node:path"
 
 import { type Either, Left, List, None, Option, Ref, Right, Set, Try } from "functype"
 
@@ -22,6 +21,7 @@ import {
 } from "./facts"
 import { because, jsonIn } from "./files"
 import { shown } from "./find"
+import { entriesOf, folderFault, inTurn, type Looking, ownUid, watch } from "./look"
 import { serversIn } from "./toml"
 
 export type SetupLimits = {
@@ -34,6 +34,7 @@ export type SetupLimits = {
 const MB = 1024 * 1024
 export const SETUP_LIMITS: SetupLimits = { entries: 500, hashBytes: MB, jsonBytes: 8 * MB, tomlBytes: MB, ms: 5000 }
 const MOST_NAME = 256
+const MOST_DEPTH = 4
 const MOST_VERSION = 128
 /** A link is followed here. Without O_NONBLOCK, opening a pipe would wait for ever. */
 const FLAGS = constants.O_RDONLY | constants.O_NONBLOCK
@@ -55,21 +56,9 @@ export type SetupLook = {
   /** Those that were read whole. Only of these can it be said what is not there any more. */
   readonly whole: ReadonlyArray<Part>
 }
-type Looking = {
-  /** None when something else began meanwhile, or the node stops. Then it is done again later, from the start. */
-  readonly look: Promise<Option<SetupLook>>
-  /** Once nothing of it goes on. A disk that doesn't answer can hold that up for ever, and the look not. */
-  readonly over: Promise<void>
-}
 type Json = Readonly<Record<string, unknown>>
 const recordIn = (v: unknown): Json => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Json) : {})
 const textIn = (v: unknown): Option<string> => Option(typeof v === "string" ? v : undefined)
-const inTurn = <T>(all: ReadonlyArray<T>, use: (one: T) => Promise<void>): Promise<void> =>
-  all.reduce<Promise<void>>(async (before, one) => {
-    await before
-    await use(one)
-  }, Promise.resolve())
-
 /** What a part does with what it reads. */
 type Taking = {
   readonly keep: (name: string, value?: Option<string>, detail?: Detail) => void
@@ -92,20 +81,13 @@ export const lookAtSetup = (
   stop: AbortSignal,
   {
     limits = SETUP_LIMITS,
-    uid = Option(process.getuid?.()).getOrElse(() => -1),
+    uid = ownUid(),
     lookAt = stat,
   }: { readonly limits?: SetupLimits; readonly uid?: number; readonly lookAt?: LookAt } = {},
-): Looking => {
+): Looking<SetupLook> => {
   const found = Ref(List<Thing>([]))
   const whole = Ref(List<Part>([]))
-  const whyNot = Ref(None<string>())
-  const isLate = Ref(false)
-  const isPutOff = Ref(false)
-  const goesOn = (): boolean => {
-    if (stop.aborted || !mayGoOn()) isPutOff.set(true)
-    return !isPutOff.get() && !isLate.get()
-  }
-  const say = (why: string): void => void whyNot.set(whyNot.get().orElse(() => Option(why)))
+  const { goesOn, say, why: whyNot, isLate, until } = watch(limits.ms, mayGoOn, stop)
 
   /** What a path leads to, when that is this user's. What is another's is passed over, as if it were not there. */
   const mineAt = async (path: string): Promise<Read<Stats>> =>
@@ -146,49 +128,92 @@ export const lookAtSetup = (
       ),
     )
 
-  const takeHash = async (t: Taking, path: string, name: string): Promise<void> => {
-    if (!t.goesOn()) return
-    ;(await hashAt(path)).fold(
-      (e) => t.fault(path, e),
-      (read) => read.forEach(({ hash }) => t.keep(name, hash)),
+  /** True when there is such a file. */
+  const takeHash = async (t: Taking, path: string, name: string, detail: Detail = {}): Promise<boolean> => {
+    if (!t.goesOn()) return false
+    return (await hashAt(path)).fold(
+      (e) => {
+        t.fault(path, e)
+        return false
+      },
+      (read) => {
+        read.forEach(({ hash }) => t.keep(name, hash, detail))
+        return read.isSome()
+      },
     )
   }
   /** What a folder of this user has, by name. None at all when there is no such folder. */
-  const namesIn = async (t: Taking, dir: string): Promise<ReadonlyArray<string>> => {
-    const listed = async (): Promise<ReadonlyArray<string>> => {
+  const entriesIn = async (t: Taking, dir: string): Promise<ReadonlyArray<Dirent>> => {
+    const listed = async (): Promise<ReadonlyArray<Dirent>> => {
       const s = await lookAt(dir)
       if (!s.isDirectory()) return []
       if (s.uid !== uid) {
         t.fault(dir, new Error("another user owns it"))
         return []
       }
-      return Array.fromAsync(namesOf(dir, t.goesOn))
+      return Array.fromAsync(entriesOf(dir, t.goesOn))
     }
-    return (await Try.fromPromise(listed())).fold<ReadonlyArray<string>>(
+    return (await Try.fromPromise(listed())).fold<ReadonlyArray<Dirent>>(
       (e) => {
         if (!isAbsent(e)) t.fault(dir, because(e))
         return []
       },
-      (names) => names.toSorted(),
+      (entries) => entries.toSorted((a, b) => (a.name < b.name ? -1 : 1)),
     )
   }
   const takeTexts = async (t: Taking, dir: string, nameOf: (file: string) => string): Promise<void> =>
     inTurn(
-      (await namesIn(t, dir)).filter((file) => file.endsWith(".md")),
-      (file) => takeHash(t, join(dir, file), nameOf(file)),
+      (await entriesIn(t, dir)).filter((entry) => entry.name.endsWith(".md")),
+      ({ name }) => takeHash(t, join(dir, name), nameOf(name)),
     )
+  /** Those in the folders below as well, each by its path from `top`. No folder twice, or a link to one above would go round. */
+  const takeTextsBelow = async (t: Taking, top: string, nameOf: (file: string) => string): Promise<void> => {
+    const seen = Ref(Set<string>([]))
+    /** Whether it is a folder of this user that was not gone through yet. */
+    const isNew = async (dir: string): Promise<boolean> =>
+      (await mineAt(dir)).fold(
+        (e) => {
+          t.fault(dir, e)
+          return false
+        },
+        (there) => {
+          const id = there.filter((s) => s.isDirectory()).map((s) => `${s.dev}:${s.ino}`)
+          const isIt = id.exists((d) => !seen.get().has(d))
+          id.forEach((d) => void seen.set(seen.get().add(d)))
+          return isIt
+        },
+      )
+    const visit = async (dir: string, depth: number): Promise<void> => {
+      if (!t.goesOn()) return
+      const entries = await entriesIn(t, dir)
+      await inTurn(entries, async ({ name }) => {
+        if (name.endsWith(".md")) await takeHash(t, join(dir, name), nameOf(relative(top, join(dir, name))))
+      })
+      await inTurn(entries, async (entry) => {
+        if (depth < MOST_DEPTH && (entry.isDirectory() || entry.isSymbolicLink()))
+          await visitNew(join(dir, entry.name), depth + 1)
+      })
+    }
+    const visitNew = async (dir: string, depth: number): Promise<void> => {
+      if (t.goesOn() && (await isNew(dir))) await visit(dir, depth)
+    }
+    // The first is looked at in any case, since it is told when it is another user's.
+    await isNew(top)
+    await visit(top, 0)
+  }
   /** You call a command and a subagent by its name with no ending. */
   const bare = (file: string): string => file.slice(0, -".md".length)
   const takeSkills = async (t: Taking, dir: string): Promise<void> =>
-    inTurn(await namesIn(t, dir), async (name) => {
+    inTurn(await entriesIn(t, dir), async ({ name }) => {
       if (!t.goesOn()) return
       const path = join(dir, name)
       await (
         await mineAt(path)
       ).foldAsync(
         (e) => Promise.resolve(t.fault(path, e)),
-        (there) =>
-          there.exists((s) => s.isDirectory()) ? takeHash(t, join(path, "SKILL.md"), name) : Promise.resolve(),
+        async (there) => {
+          if (there.exists((s) => s.isDirectory())) await takeHash(t, join(path, "SKILL.md"), name)
+        },
       )
     })
   const takeJson = async (t: Taking, path: string, use: (v: Json) => void): Promise<void> => {
@@ -237,12 +262,12 @@ export const lookAtSetup = (
       take: async (t) => {
         await takeHash(t, join(claude, "CLAUDE.md"), "CLAUDE.md")
         // With its folder, or one named CLAUDE.md there would be taken for the other.
-        await takeTexts(t, join(claude, "rules"), (file) => `rules/${file}`)
+        await takeTextsBelow(t, join(claude, "rules"), (file) => `rules/${file}`)
       },
     },
     { agent: "claude", kind: AGENT_SKILL, take: (t) => takeSkills(t, join(claude, "skills")) },
     { agent: "claude", kind: AGENT_COMMAND, take: (t) => takeTexts(t, join(claude, "commands"), bare) },
-    { agent: "claude", kind: AGENT_SUBAGENT, take: (t) => takeTexts(t, join(claude, "agents"), bare) },
+    { agent: "claude", kind: AGENT_SUBAGENT, take: (t) => takeTextsBelow(t, join(claude, "agents"), bare) },
     { agent: "claude", kind: AGENT_PLUGIN, take: (t) => takePlugins(t, claude) },
     {
       ...{ agent: "claude", kind: AGENT_SERVER },
@@ -251,8 +276,27 @@ export const lookAtSetup = (
         await takeServers(t, join(claude, "settings.json"))
       },
     },
-    { agent: "codex", kind: AGENT_RULE, take: (t) => takeHash(t, join(codex, "AGENTS.md"), "AGENTS.md") },
-    { agent: "codex", kind: AGENT_SKILL, take: (t) => takeSkills(t, join(codex, "skills")) },
+    {
+      ...{ agent: "codex", kind: AGENT_RULE },
+      take: async (t) => {
+        const isOverridden = await takeHash(t, join(codex, "AGENTS.override.md"), "AGENTS.override.md")
+        await takeHash(t, join(codex, "AGENTS.md"), "AGENTS.md", isOverridden ? { overridden: true } : {})
+      },
+    },
+    {
+      ...{ agent: "codex", kind: AGENT_SKILL },
+      take: async (t) => {
+        // The one folder that is not the program's own. What holds for that holds for this.
+        const dir = join(home, ".agents")
+        await (
+          await folderFault(dir, uid, lookAt)
+        ).foldAsync(
+          () => takeSkills(t, join(dir, "skills")),
+          (why) => Promise.resolve(t.fault(dir, new Error(why))),
+        )
+        await takeSkills(t, join(codex, "skills"))
+      },
+    },
     { agent: "codex", kind: AGENT_COMMAND, take: (t) => takeTexts(t, join(codex, "prompts"), bare) },
     { agent: "codex", kind: AGENT_SERVER, take: (t) => takeTomlServers(t, join(codex, "config.toml")) },
   ]
@@ -264,7 +308,7 @@ export const lookAtSetup = (
     const fail = (why: string): void => {
       isWhole.set(false)
       // After the time is up this is told nowhere, and what is late says nothing new.
-      if (!isLate.get()) say(why)
+      if (!isLate()) say(why)
     }
     const dir = join(home, `.${agent}`)
     const t: Taking = {
@@ -272,7 +316,7 @@ export const lookAtSetup = (
       fault: (path, e) => fail(`${shown(path.slice(home.length + 1))}: ${e.message}`),
       keep: (name, value = None(), detail = {}) => {
         // The first of a name counts, when two files have it.
-        if (isFull.get() || isLate.get() || names.get().has(name) || name === "" || name.length > MOST_NAME) return
+        if (isFull.get() || isLate() || names.get().has(name) || name === "" || name.length > MOST_NAME) return
         if (names.get().size >= limits.entries) {
           isFull.set(true)
           return fail(`there are over ${limits.entries} of the kind ${kind} for ${agent}`)
@@ -281,47 +325,14 @@ export const lookAtSetup = (
         found.set(found.get().add({ kind, name: `${agent}/${name}`, value, detail }))
       },
     }
-    // Not `lookAt`, which follows a link: the folder itself must not be one.
-    const fault = (await Try.fromPromise(Promise.all([lstat(dir), lookAt(dir)]))).fold(
-      (e) => (isAbsent(e) ? None<string>() : Option(because(e).message)),
-      ([own, s]) =>
-        Option(
-          own.isSymbolicLink()
-            ? "it is a link"
-            : !s.isDirectory()
-              ? "it is not a folder"
-              : s.uid !== uid
-                ? "another user owns it"
-                : undefined,
-        ),
-    )
+    const fault = await folderFault(dir, uid, lookAt)
     await fault.foldAsync(
       () => take(t),
       (why) => Promise.resolve(fail(`.${agent}: ${why}`)),
     )
     if (goesOn() && isWhole.get()) whole.set(whole.get().add({ agent, kind }))
   }
-  const over = inTurn(jobsOf(join(home, ".claude"), join(home, ".codex")), run)
-  const take = async (): Promise<Option<SetupLook>> => {
-    const done = new AbortController()
-    const late = wait(limits.ms, undefined, { signal: AbortSignal.any([stop, done.signal]) }).then(
-      () => {
-        say(`it took over ${limits.ms / 1000} seconds`)
-        isLate.set(true)
-      },
-      () => undefined,
-    )
-    await Promise.race([over, late])
-    done.abort()
-    if (isPutOff.get() || stop.aborted) return None()
-    return Option({ at, found: found.get().toArray(), why: whyNot.get(), whole: whole.get().toArray() })
-  }
-  return { look: take(), over }
-}
-/** One buffer at a time, so that a folder with very many files holds nothing up. */
-async function* namesOf(dir: string, goesOn: () => boolean): AsyncGenerator<string, void, void> {
-  for await (const entry of await opendir(dir, { bufferSize: 128 })) {
-    if (!goesOn()) return
-    yield entry.name
-  }
+  return until(inTurn(jobsOf(join(home, ".claude"), join(home, ".codex")), run), () => ({
+    ...{ at, found: found.get().toArray(), why: whyNot(), whole: whole.get().toArray() },
+  }))
 }

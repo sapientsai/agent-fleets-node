@@ -44,6 +44,7 @@ import { loadOutbox, saveOutbox } from "./outbox"
 import { askForSwitch, loadPointer, type Pointer } from "./pointer"
 import { type Job, loadPolicy, mayDo, type Policy } from "./policy"
 import { helperVersion, isUpdating, ROOT_TOOLS, rootFault, type RootTools, runRoot } from "./root"
+import { lookAtSessions, SESSION_LIMITS, type SessionLimits } from "./sessions"
 import { lookAtSetup, SETUP_LIMITS, type SetupLimits } from "./setup"
 import { dropVersion, FETCH_MS, keepOnly, stage } from "./stage"
 import { openTelling, TELLING_LIMITS, type TellingLimits } from "./telling"
@@ -72,16 +73,17 @@ export type Limits = {
   readonly toolsMs: number
   /** When it is first looked at with no word from the hub. */
   readonly firstLookMs: number
-  /** How often git clones are looked for and then what the agent programs have, and how much one look at each may take. */
+  /** How often git clones are looked for, then what the agent programs have, then their sessions, and how much each look may take. */
   readonly clonesMs: number
   readonly clones: CloneLimits
   readonly setup: SetupLimits
+  readonly sessions: SessionLimits
 } & TellingLimits
 const LIMITS: Limits = {
   ...{ updateMs: OS_UPDATE_MOST_MS, commandMs: RUN_COMMAND_MOST_MS, graceMs: 30_000 },
   ...{ rebootMs: 30_000, quietMs: 5 * 60_000, fetchMs: FETCH_MS, stagedMs: 10_000 },
   ...{ historyMs: WRITE_EVERY_MS, toolsMs: 6 * 60 * 60_000, firstLookMs: 60_000 },
-  ...{ clonesMs: 60 * 60_000, clones: CLONE_LIMITS, setup: SETUP_LIMITS },
+  ...{ clonesMs: 60 * 60_000, clones: CLONE_LIMITS, setup: SETUP_LIMITS, sessions: SESSION_LIMITS },
   ...TELLING_LIMITS,
 }
 
@@ -116,6 +118,8 @@ export type NodeStatus = Wire<{
     readonly clones?: { readonly here: number; readonly why: string | null }
     /** The same of what the agent programs are set up with. Nor this. */
     readonly agentSetup?: { readonly here: number; readonly why: string | null }
+    /** How many sessions they have here in all, and the same. Nor this. */
+    readonly agentSessions?: { readonly here: number; readonly why: string | null }
   }
   readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
 }>
@@ -254,6 +258,7 @@ export const openNode = ({
   const lookingHourly = Ref(None<Promise<void>>())
   const nextClones = Ref(0)
   const nextSetup = Ref(0)
+  const nextSessions = Ref(0)
   /** The rules, or why there are none that count. */
   const healing = Ref(None<Either<Error, Healing>>())
   /** Runs one of a rule's jobs as the one thing that runs, so that an order that comes meanwhile waits its turn. */
@@ -378,6 +383,15 @@ export const openNode = ({
     })
     return { noted, over }
   }
+  const lookAtSessionsNow = ({ agentSessions }: Local): Hourly => {
+    if (!agentSessions) return NOTHING
+    const { look, over } = lookAtSessions(now(), homeNow(), mayLook, noMoreTools.signal, { limits: limits.sessions })
+    const noted = look.then((seen) => {
+      seen.forEach((found) => withInventory((i) => i.sawSessions(found)))
+      return seen.isSome()
+    })
+    return { noted, over }
+  }
   const NOTHING: Hourly = { noted: Promise.resolve(true), over: Promise.resolve() }
   /** Does it when its time has come. One that was put off is done again soon. A fault in it is said, and is no reason for that. */
   const onceAnHour = (what: string, next: Ref<number>, begin: () => Hourly): Hourly => {
@@ -401,14 +415,14 @@ export const openNode = ({
     }
   }
   /**
-   * The same for git clones, and then for what the agent programs are set up with. No hub ever hears of either. With no folder named,
-   * the first only takes out the clones of before.
+   * The same for git clones, then for what the agent programs are set up with, and then for their sessions. No hub ever hears of any of
+   * these. With no folder named, the first only takes out the clones of before.
    */
   const lookHourly = (): void => {
     // On trial `local` is not read yet, so there is nothing to look for.
     if (performance.now() - beganAt < limits.firstLookMs) return
-    if (lookingHourly.get().isSome() || performance.now() < Math.min(nextClones.get(), nextSetup.get()) || !mayLook())
-      return
+    const isDue = performance.now() >= Math.min(nextClones.get(), nextSetup.get(), nextSessions.get())
+    if (lookingHourly.get().isSome() || !isDue || !mayLook()) return
     local
       .get()
       .filter((l) => l.inventory)
@@ -417,9 +431,14 @@ export const openNode = ({
         const setup = clones.noted.then(() =>
           onceAnHour("what the agent programs have", nextSetup, () => lookAtSetupNow(l)),
         )
-        const noted = setup.then((s) => s.noted).then(() => undefined)
+        const sessions = setup
+          .then((s) => s.noted)
+          .then(() => onceAnHour("the sessions of the agent programs", nextSessions, () => lookAtSessionsNow(l)))
+        const noted = sessions.then((s) => s.noted).then(() => undefined)
         lookingHourly.set(Option(noted))
-        void Promise.all([noted, clones.over, setup.then((s) => s.over)]).then(() => lookingHourly.set(None()))
+        void Promise.all([noted, clones.over, setup.then((s) => s.over), sessions.then((s) => s.over)]).then(() =>
+          lookingHourly.set(None()),
+        )
       })
   }
   /** After a good sync. Nothing waits for it. */
@@ -468,6 +487,7 @@ export const openNode = ({
     inventory.set(Option(Try(startInventory).getOrElse(() => noInventory("it could not be started"))))
     withInventory((i) => i.runs(PROGRAM_VERSION, now()))
     if (local.get().exists((l) => !l.agentSetup)) withInventory((i) => i.forgetSetup())
+    if (local.get().exists((l) => !l.agentSessions)) withInventory((i) => i.forgetSessions())
     healing.set(
       Option(
         Try(startHealing).fold<Either<Error, Healing>>(
@@ -837,13 +857,26 @@ export const openNode = ({
         .flatMap((i) => Try(() => i.state()).toOption())
         .fold(
           () => ({}),
-          ({ kept, changedAt, here, clones, clonesFault, setup, setupFault, off, notTold }) => ({
+          ({
+            kept,
+            changedAt,
+            here,
+            clones,
+            clonesFault,
+            setup,
+            setupFault,
+            sessions,
+            sessionsFault,
+            off,
+            notTold,
+          }) => ({
             inventory: {
               kept,
               changedAt: changedAt.orNull(),
               here,
               clones: { here: clones, why: clonesFault.orNull() },
               agentSetup: { here: setup, why: setupFault.orNull() },
+              agentSessions: { here: sessions, why: sessionsFault.orNull() },
               off: off.orNull(),
               notTold: notTold.orElse(telling.changesFault).orNull(),
             },
