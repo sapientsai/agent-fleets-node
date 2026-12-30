@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.4.0, 2026-12-30
 
 **After the update the node looks at your agent programs, such as `claude` and `codex`, unless you turn it off.** All of it stays on the machine: the hub is told none of it. `docs/node.md` says what is read.
 
