@@ -6,7 +6,7 @@
  */
 import type { DatabaseSync } from "node:sqlite"
 
-import { type Either, None, Option, Try, type Wire } from "functype"
+import { type Either, Map, None, Option, Try, type Wire } from "functype"
 
 import type { Change } from "./contract"
 import { type DbFile, inOne, numberIn, openDb, readDb, whyOf } from "./database"
@@ -28,14 +28,23 @@ export type Item = Wire<{
   readonly seenAt: number | null
 }>
 /** A thing as a look found it. */
-export type Sight = Fact & { readonly detail: Detail }
-/** How many changes are kept, when the newest was seen, and how many things are here. */
-export type FactCount = { readonly kept: number; readonly changedAt: Option<number>; readonly here: number }
+export type Sight = Fact & {
+  readonly detail: Detail
+  /** The value of the item. Only for one that changes too often to have its dates kept is it not that of the fact. */
+  readonly now: Option<string>
+}
+/** How many changes are kept, when the newest was seen, and how many things and how many git clones are here. */
+export type FactCount = {
+  readonly kept: number
+  readonly changedAt: Option<number>
+  readonly here: number
+  readonly clones: number
+}
 export type Facts = {
   /** The newest of each kind and name. */
   readonly newest: () => Either<Error, ReadonlyArray<Fact>>
-  /** The last so many, and the newest of each other kind and name, the oldest first. None are of the kind that is left out. */
-  readonly last: (most: number, leftOut: Option<string>) => Either<Error, ReadonlyArray<Fact>>
+  /** The last so many of these kinds, and the newest of each other name of them, the oldest first. */
+  readonly last: (most: number, kinds: ReadonlyArray<string>) => Either<Error, ReadonlyArray<Fact>>
   /**
    * Adds the changes and drops what is past the limit, takes away what is gone, and notes all that was seen as it is now. All of it or
    * nothing.
@@ -46,6 +55,8 @@ export type Facts = {
 }
 
 export const MOST_FACTS = 10_000
+/** The kind of a git clone. */
+export const REPO = "repo"
 const DB_VERSION = 1
 const ITEM = `
   CREATE TABLE item (
@@ -64,17 +75,20 @@ const ITEM_KEYS = "kind, name, value, detail, since, seenAt"
 /** Each of these has its changes in `fact`. A later version may keep other kinds, and those are let be. */
 const DATED = ["os", "program", "tool"]
 const KEYS = "at, kind, name, value, there"
-/** The rows that say how things are now. They are never dropped. */
+/** The rows that say how things are now. */
 const NEWEST = "SELECT max(seq) FROM fact GROUP BY kind, name"
-/** Counted without the kind that is left out, or its rows would push out those that are wanted. */
-const LAST = "SELECT seq FROM fact WHERE kind <> ? ORDER BY seq DESC LIMIT ?"
-/** As the newest fact says, and not as this look does, or the date would move with each look. */
+/** They are never dropped, but for a clone that went away: clones come and go under ever new names, and would fill the file. */
+const KEPT = `SELECT seq FROM fact WHERE seq IN (${NEWEST}) AND NOT (kind = '${REPO}' AND there = 0)`
+const OF_KINDS = "kind IN (SELECT value FROM json_each(?))"
+/** Counted only among the kinds that are wanted, or the others would push them out. */
+const LAST = `SELECT seq FROM fact WHERE ${OF_KINDS} ORDER BY seq DESC LIMIT ?`
 const NOTE = `
-  INSERT INTO item (${ITEM_KEYS})
-  VALUES (?, ?, ?, ?, coalesce((SELECT at FROM fact WHERE kind = ? AND name = ? ORDER BY seq DESC LIMIT 1), ?), ?)
+  INSERT INTO item (${ITEM_KEYS}) VALUES (?, ?, ?, ?, ?, ?)
   ON CONFLICT DO UPDATE SET value = excluded.value, detail = excluded.detail, since = excluded.since, seenAt = excluded.seenAt
 `
 
+/** One text for a kind and name. */
+export const keyOf = ({ kind, name }: Pick<Fact, "kind" | "name">): string => `${kind} ${name}`
 const factIn = ({ at, kind, name, value, there }: Readonly<Record<string, unknown>>): Fact => ({
   ...{ at: Number(at), kind: String(kind), name: String(name), there: there !== 0 },
   value: Option(value).map(String).orNull(),
@@ -118,12 +132,12 @@ const matchItems = (db: DatabaseSync): void => {
 }
 const factsOf = (db: DatabaseSync): Facts => ({
   newest: () => Try(() => newestIn(db)).toEither(whyOf),
-  last: (most, leftOut) =>
+  last: (most, kinds) =>
     Try(() => {
-      const but = leftOut.getOrElse(() => "")
+      const of = JSON.stringify(kinds)
       return db
-        .prepare(`SELECT ${KEYS} FROM fact WHERE kind <> ? AND (seq IN (${NEWEST}) OR seq IN (${LAST})) ORDER BY seq`)
-        .all(but, but, most)
+        .prepare(`SELECT ${KEYS} FROM fact WHERE ${OF_KINDS} AND (seq IN (${NEWEST}) OR seq IN (${LAST})) ORDER BY seq`)
+        .all(of, of, most)
         .map(factIn)
     }).toEither(whyOf),
   add: (facts, seen = []) =>
@@ -133,11 +147,22 @@ const factsOf = (db: DatabaseSync): Facts => ({
         facts.forEach((f) => add.run(f.at, f.kind, f.name, f.value, f.there ? 1 : 0))
         const over = Math.max(0, numberIn(db, "SELECT count(*) FROM fact") - MOST_FACTS)
         db.prepare(
-          `DELETE FROM fact WHERE seq IN (SELECT seq FROM fact WHERE seq NOT IN (${NEWEST}) ORDER BY seq LIMIT ?)`,
+          `DELETE FROM fact WHERE seq IN (SELECT seq FROM fact WHERE seq NOT IN (${KEPT}) ORDER BY seq LIMIT ?)`,
         ).run(over)
         facts.filter((f) => !f.there).forEach((f) => dropItem(db, f))
         const note = db.prepare(NOTE)
-        seen.forEach((s) => note.run(s.kind, s.name, s.value, JSON.stringify(s.detail), s.kind, s.name, s.at, s.at))
+        // As the newest fact says, and not as this look does, or the date would move with each look.
+        const since = Map(newestIn(db).map((f) => [keyOf(f), f.at] as const))
+        seen.forEach((s) => {
+          note.run(
+            s.kind,
+            s.name,
+            s.now.orNull(),
+            JSON.stringify(s.detail),
+            since.get(keyOf(s)).getOrElse(() => s.at),
+            s.at,
+          )
+        })
       }),
     ).toEither(whyOf),
   count: () =>
@@ -145,7 +170,8 @@ const factsOf = (db: DatabaseSync): Facts => ({
       kept: numberIn(db, "SELECT count(*) FROM fact"),
       changedAt: Option(db.prepare("SELECT at FROM fact ORDER BY seq DESC LIMIT 1").get()?.at).map(Number),
       here: numberIn(db, "SELECT count(*) FROM item"),
-    })).getOrElse(() => ({ kept: 0, changedAt: None(), here: 0 })),
+      clones: numberIn(db, `SELECT count(*) FROM item WHERE kind = '${REPO}'`),
+    })).getOrElse(() => ({ kept: 0, changedAt: None(), here: 0, clones: 0 })),
   close: () => void Try(() => db.close()),
 })
 const FILE: DbFile<Facts> = {

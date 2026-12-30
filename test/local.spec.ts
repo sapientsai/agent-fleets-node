@@ -17,13 +17,23 @@ describe("local.json", () => {
   it("is not needed: then history, tools and inventory are on, and there are no rules", () => {
     const p = places()
     expect(loadLocal(p).orThrow()).toEqual({
-      ...{ history: true, tools: true, inventory: true, toolDirs: [], toolDirFaults: [], heal: [], unknown: [] },
+      ...{
+        history: true,
+        tools: true,
+        inventory: true,
+        toolDirs: [],
+        toolDirFaults: [],
+        repoDirs: [],
+        repoDirFaults: [],
+        heal: [],
+        unknown: [],
+      },
     })
     expect(existsSync(p.config)).toBe(false)
   })
   it("turns each of them off, and what it leaves out is on", () => {
     expect(loadLocal(written(`{"localVersion":1,"history":false}`)).orThrow()).toMatchObject({
-      ...{ history: false, tools: true, inventory: true, heal: [] },
+      ...{ history: false, tools: true, inventory: true, repoDirs: [], repoDirFaults: [], heal: [] },
     })
     expect(localIn({ localVersion: 1, inventory: false }).orThrow()).toMatchObject({
       ...{ history: true, tools: true, inventory: false, unknown: [] },
@@ -35,7 +45,15 @@ describe("local.json", () => {
   it("names folders for the tools, and a bad one turns nothing else off", () => {
     const dirs = (toolDirs: unknown) => {
       const { toolDirs: good, toolDirFaults, ...rest } = localIn({ localVersion: 1, tools: true, toolDirs }).orThrow()
-      expect(rest).toEqual({ history: true, tools: true, inventory: true, heal: [], unknown: [] })
+      expect(rest).toEqual({
+        history: true,
+        tools: true,
+        inventory: true,
+        repoDirs: [],
+        repoDirFaults: [],
+        heal: [],
+        unknown: [],
+      })
       return [good, toolDirFaults]
     }
     const eight = Array.from({ length: 8 }, (_, i) => `/srv/tools-${i}`)

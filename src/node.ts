@@ -12,6 +12,7 @@ import { type Either, Left, List, Map, None, Option, Ref, Set, Try, type Wire } 
 
 import { aboutNode, PROGRAM_VERSION } from "./about"
 import { append, type Approved, type AuditLine, claim, claims, dropOldClaims, isHeld, readAudit } from "./audit"
+import { CLONE_LIMITS, type CloneLimits, lookForClones } from "./clones"
 import { loadConfig, type NodeConfig } from "./config"
 import {
   type Change,
@@ -70,11 +71,15 @@ export type Limits = {
   readonly toolsMs: number
   /** When it is first looked at with no word from the hub. */
   readonly firstLookMs: number
+  /** How often git clones are looked for, and how much one look may take. */
+  readonly clonesMs: number
+  readonly clones: CloneLimits
 } & TellingLimits
 const LIMITS: Limits = {
   ...{ updateMs: OS_UPDATE_MOST_MS, commandMs: RUN_COMMAND_MOST_MS, graceMs: 30_000 },
   ...{ rebootMs: 30_000, quietMs: 5 * 60_000, fetchMs: FETCH_MS, stagedMs: 10_000 },
   ...{ historyMs: WRITE_EVERY_MS, toolsMs: 6 * 60 * 60_000, firstLookMs: 60_000 },
+  ...{ clonesMs: 60 * 60_000, clones: CLONE_LIMITS },
   ...TELLING_LIMITS,
 }
 
@@ -103,6 +108,8 @@ export type NodeStatus = Wire<{
     readonly notTold?: string | null
     /** How many things are here now. 0.3.0 doesn't write it either. */
     readonly here?: number
+    /** How many of them are git clones, and why the last look for those could not finish. Nor this. */
+    readonly clones?: { readonly here: number; readonly why: string | null }
   }
   readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
 }>
@@ -237,6 +244,9 @@ export const openNode = ({
   const noMoreTools = new AbortController()
   const lookingAtTools = Ref(None<Promise<void>>())
   const nextTools = Ref(0)
+  /** Until nothing of it goes on, also not a read that never ends. */
+  const lookingForClones = Ref(None<Promise<void>>())
+  const nextClones = Ref(0)
   /** The rules, or why there are none that count. */
   const healing = Ref(None<Either<Error, Healing>>())
   /** Runs one of a rule's jobs as the one thing that runs, so that an order that comes meanwhile waits its turn. */
@@ -343,6 +353,31 @@ export const openNode = ({
   /** What the machine has is true without a hub too, so a hub that is away delays the look and doesn't keep it off. */
   const lookAnyway = (): void => {
     if (history.get().isSome() && performance.now() - beganAt >= limits.firstLookMs) lookAtTools()
+  }
+  /** The same for git clones, of which no hub ever hears. With no folder named it only takes out those of before. */
+  const lookAtClones = (): void => {
+    // On trial `local` is not read yet, so there is nothing to look for.
+    if (performance.now() - beganAt < limits.firstLookMs) return
+    if (lookingForClones.get().isSome() || performance.now() < nextClones.get() || !mayLook()) return
+    local
+      .get()
+      .filter((l) => l.inventory)
+      .forEach(({ repoDirs, repoDirFaults }) => {
+        const { look, over } = lookForClones(now(), repoDirs, mayLook, noMoreTools.signal, { limits: limits.clones })
+        const noted = look.then(
+          (seen) =>
+            seen.forEach((found) => {
+              nextClones.set(performance.now() + limits.clonesMs)
+              withInventory((i) => i.sawClones(found, repoDirs, repoDirFaults.length === 0))
+            }),
+          (e: unknown) => {
+            nextClones.set(performance.now() + limits.clonesMs)
+            log.warn(`git clones can't be looked for: ${because(e as Error).message}`)
+          },
+        )
+        lookingForClones.set(Option(noted))
+        void Promise.allSettled([noted, over]).then(() => lookingForClones.set(None()))
+      })
   }
   /** After a good sync. Nothing waits for it. */
   const tellMore = (config: NodeConfig): void =>
@@ -758,11 +793,12 @@ export const openNode = ({
         .flatMap((i) => Try(() => i.state()).toOption())
         .fold(
           () => ({}),
-          ({ kept, changedAt, here, off, notTold }) => ({
+          ({ kept, changedAt, here, clones, clonesFault, off, notTold }) => ({
             inventory: {
               kept,
               changedAt: changedAt.orNull(),
               here,
+              clones: { here: clones, why: clonesFault.orNull() },
               off: off.orNull(),
               notTold: notTold.orElse(telling.changesFault).orNull(),
             },
@@ -810,6 +846,7 @@ export const openNode = ({
   const sync = async (): Promise<void> => {
     await syncOnce()
     lookAnyway()
+    lookAtClones()
     withHealing((h) => h.next())
   }
   const syncOnce = async (): Promise<void> => {
@@ -846,6 +883,7 @@ export const openNode = ({
     )
     await telling.close()
     await lookingAtTools.get().getOrElse(() => Promise.resolve())
+    await lookingForClones.get().getOrElse(() => Promise.resolve())
   }
   start()
   void policyNow()

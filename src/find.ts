@@ -51,9 +51,11 @@ export const toolDirFault = (dir: string): Option<string> =>
     (e) => Option(because(e).message),
     (s) => (s.isDirectory() ? rightsFault(s) : Option("it is not a folder")),
   )
-/** One that `PATH` can hold and a terminal can show. */
-export const isFullPath = (v: unknown): v is string =>
-  typeof v === "string" && v.length <= 1024 && isAbsolute(v) && !v.includes(delimiter) && !/[\p{Cc}\p{Cf}]/u.test(v)
+/** One that a terminal can show. */
+export const isShownPath = (v: unknown): v is string =>
+  typeof v === "string" && v.length <= 1024 && isAbsolute(v) && !/[\p{Cc}\p{Cf}]/u.test(v)
+/** One that `PATH` can hold, too. */
+export const isFullPath = (v: unknown): v is string => isShownPath(v) && !v.includes(delimiter)
 
 /**
  * A folder of `PATH` is taken as it is, and so is what is in it: the service runs Node and every job from there already, so to check it

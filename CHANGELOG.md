@@ -11,6 +11,8 @@
 - Added: `fleet-node inventory` tells where each tool is, and when each thing was last seen. With `--json` each has `detail` and `seenAt`.
 - Added: `"toolDirs"` in `local.json` names up to 8 more folders to look for tools in. A folder that is not on the `PATH` is passed over when others can write to it. `docs/node.md` has the rules.
 - Added: `fleet-node status` tells how many things are here now.
+- Added: the node can keep a list of the git clones on its machine, each with its branch and whether its commits are at its remote. **It does nothing until you name folders** with `"repoDirs"` in `local.json`. It runs no `git`, and nothing of a clone is told to the hub. `docs/node.md` says what is read.
+- Added: `fleet-node inventory --kind <kind>` gives only that kind: `os`, `program`, `tool` or `repo`.
 - Changed: a tool that is asked for its version is told not to fetch anything: mise, rustup and corepack would do that for one that isn't there yet.
 
 - Added: `POST v1/history` has one more key, `changes`: the last 100 changes, and the newest of each thing that is not among those. A hub puts them in place of what it held. They are told after each start and after each change.

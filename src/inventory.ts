@@ -1,8 +1,10 @@
 /** Keeps what the machine has in `inventory.db`, as it is now and with the time of each change. A fault here is said, and stops nothing else. */
-import { type Either, List, Map, None, Option, Ref, Try } from "functype"
+import { type Either, List, Map, None, Option, Ref, Set, Try } from "functype"
 
+import type { Clone } from "./clone"
+import { type CloneLook, isIn } from "./clones"
 import { type Change, changesIn as goodChangesIn, type Inventory, MOST_CHANGES } from "./contract"
-import { type Fact, type Facts, openFacts, type Sight } from "./facts"
+import { type Fact, type Facts, keyOf, openFacts, REPO, type Sight } from "./facts"
 import { because, type Places } from "./files"
 import { AGENTS, type Look } from "./tools"
 
@@ -10,12 +12,18 @@ import { AGENTS, type Look } from "./tools"
 const GONE_AFTER = 2
 /** How many of the last changes the hub is told, beside the newest of each thing. */
 const TOLD_OF_LAST = 100
+/** What the hub may be told of. All else that is kept here stays here. */
+const TOLD: ReadonlyArray<string> = ["os", "program"]
+const TOLD_WITH_TOOLS: ReadonlyArray<string> = List(TOLD).add("tool").toArray()
 
 export type InventoryState = {
   readonly kept: number
   readonly changedAt: Option<number>
   /** How many things are here now. */
   readonly here: number
+  /** How many of them are git clones, and why the last look for those could not finish. */
+  readonly clones: number
+  readonly clonesFault: Option<string>
   /** Why the last change is not kept, or why none are. */
   readonly off: Option<string>
   /** Why the hub is not told of the changes, when they can't be read. */
@@ -24,6 +32,8 @@ export type InventoryState = {
 export type Keeper = {
   /** After a look that ran to its end. */
   readonly saw: (look: Look) => void
+  /** After a look for git clones. Those that are in none of `dirs` go at once, when it is sure that these are all that are named. */
+  readonly sawClones: (look: CloneLook, dirs: ReadonlyArray<string>, isAllNamed: boolean) => void
   /** Which version of this program runs. */
   readonly runs: (version: string, at: number) => void
   /** What the hub is to be told of the changes, or None when there is nothing or it can't be read. */
@@ -32,22 +42,34 @@ export type Keeper = {
   readonly close: () => void
 }
 export const noInventory = (why: string): Keeper => ({
-  ...{ saw: () => undefined, runs: () => undefined, close: () => undefined },
+  ...{ saw: () => undefined, sawClones: () => undefined, runs: () => undefined, close: () => undefined },
   toTell: () => None(),
-  state: () => ({ kept: 0, changedAt: None(), here: 0, off: Option(why), notTold: None() }),
+  state: () => ({
+    kept: 0,
+    changedAt: None(),
+    here: 0,
+    clones: 0,
+    clonesFault: None(),
+    off: Option(why),
+    notTold: None(),
+  }),
 })
-const isSame = (a: Fact, b: Fact): boolean =>
-  a.kind === b.kind && a.name === b.name && a.value === b.value && a.there === b.there
 /** Only what differs from the newest of its name is a change. */
-const changesIn = (seen: List<Sight>, newest: ReadonlyArray<Fact>): List<Fact> =>
-  seen.filter((f) => !newest.some((n) => isSame(n, f)))
+const changesIn = (seen: List<Sight>, newest: ReadonlyArray<Fact>): List<Fact> => {
+  const known = Map(newest.map((n) => [keyOf(n), n] as const))
+  return seen.filter((f) => !known.get(keyOf(f)).exists((n) => n.value === f.value && n.there === f.there))
+}
+/** Its branch changes too often to be a change that is kept. */
+const cloneAt = (at: number, { path, branch, ...detail }: Clone): Sight => ({
+  ...{ at, kind: REPO, name: path, value: null, there: true, now: Option(branch), detail },
+})
 const seenIn = ({ inventory: { at, osRelease, tools }, paths }: Look): List<Sight> =>
   Option(osRelease)
-    .map((value): Sight => ({ at, kind: "os", name: "release", value, there: true, detail: {} }))
+    .map((value): Sight => ({ at, kind: "os", name: "release", value, there: true, now: Option(value), detail: {} }))
     .toList()
     .concat(
       List(tools ?? []).map(({ name, version }): Sight => ({
-        ...{ at, kind: "tool", name, value: version, there: true },
+        ...{ at, kind: "tool", name, value: version, there: true, now: Option(version) },
         detail: {
           ...paths
             .get(name)
@@ -59,7 +81,7 @@ const seenIn = ({ inventory: { at, osRelease, tools }, paths }: Look): List<Sigh
     )
 
 const programAt = (value: string, at: number): Sight => ({
-  ...{ at, kind: "program", name: "fleet-node", value, there: true, detail: {} },
+  ...{ at, kind: "program", name: "fleet-node", value, there: true, now: Option(value), detail: {} },
 })
 
 export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => {
@@ -70,6 +92,8 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
   const running = Ref(None<string>())
   /** For each tool that was there, how many looks in a row did not find it. */
   const misses = Ref(Map<string, number>([]))
+  const cloneMisses = Ref(Map<string, number>([]))
+  const clonesFault = Ref(None<string>())
   /** The next one is tried again, since only what differs is written. */
   const failed = (why: string): void => {
     if (!fault.getAndSet(Option(why)).contains(why)) warn(`a change of what this machine has is not kept: ${why}`)
@@ -109,6 +133,29 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
       )
       .map((n) => ({ ...n, at, value: null, there: false }))
   }
+  const clonesGone = (
+    { at, found, why, unread }: CloneLook,
+    dirs: ReadonlyArray<string>,
+    isAllNamed: boolean,
+    newest: ReadonlyArray<Fact>,
+  ): List<Fact> => {
+    const paths = Set(found.map((c) => c.path))
+    const missed = List(newest).filter((n) => n.kind === REPO && n.there && !paths.has(n.name))
+    const [named, others] = missed.partition((n) => dirs.some((d) => isIn(d, n.name)))
+    const before = cloneMisses.get()
+    const isCounted = (path: string): boolean => why.isNone() && !unread.some((d) => isIn(d, path))
+    const timesOf = (path: string): number => before.get(path).getOrElse(() => 0) + (isCounted(path) ? 1 : 0)
+    cloneMisses.set(Map(named.map((n) => [n.name, timesOf(n.name)] as const).toArray()))
+    return named
+      .filter((n) =>
+        cloneMisses
+          .get()
+          .get(n.name)
+          .exists((times) => times >= GONE_AFTER),
+      )
+      .concat(isAllNamed ? others : List([]))
+      .map((n) => ({ ...n, at, value: null, there: false }))
+  }
   const cantTell = (why: string): Option<ReadonlyArray<Change>> => {
     if (!notTold.getAndSet(Option(why)).contains(why))
       warn(`the hub is not told of the changes of what this machine has: ${why}`)
@@ -116,7 +163,7 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
   }
   const toTell = (hasTools: boolean): Option<ReadonlyArray<Change>> => {
     if (isClosed.get()) return None()
-    return Try(() => store.last(TOLD_OF_LAST, hasTools ? None() : Option("tool")))
+    return Try(() => store.last(TOLD_OF_LAST, hasTools ? TOLD_WITH_TOOLS : TOLD))
       .toEither((e) => new Error(`it broke (${because(e).message})`))
       .flatMap((read) => read)
       .fold(
@@ -142,11 +189,15 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
         ),
         (newest) => goneIn(look.inventory, newest),
       ),
+    sawClones: (look, dirs, isAllNamed) => {
+      clonesFault.set(look.why)
+      note(List(look.found.map((c) => cloneAt(look.at, c))), (newest) => clonesGone(look, dirs, isAllNamed, newest))
+    },
     runs: (value, at) => {
       running.set(Option(value))
       note(List([programAt(value, at)]))
     },
-    state: () => ({ ...count.get(), off: fault.get(), notTold: notTold.get() }),
+    state: () => ({ ...count.get(), clonesFault: clonesFault.get(), off: fault.get(), notTold: notTold.get() }),
     close: () => {
       isClosed.set(true)
       store.close()
