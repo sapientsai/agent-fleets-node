@@ -1,6 +1,6 @@
 /** An update of this program, up to the switch, and what is told of it after that. The launcher's part is made up here. */
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { None, Option } from "functype"
@@ -9,12 +9,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { PROGRAM_VERSION } from "../src/about"
 import { append, auditPath, readAudit } from "../src/audit"
 import type { Order } from "../src/contract"
+import { readItems, RUNNING } from "../src/facts"
 import type { Places } from "../src/files"
 import { type Limits, openNode } from "../src/node"
 import { loadPointer, pointerPath } from "../src/pointer"
+import type { ProcessSource } from "../src/running"
 import { REGISTRY_ENV, stage } from "../src/stage"
 import { compareVersions, isNodeFor } from "../src/version"
-import { approveAll, command, fakeHub, high, joined, places, put, reading, refresh } from "./fixture"
+import {
+  approveAll,
+  command,
+  fakeHub,
+  high,
+  joined,
+  noProcesses,
+  places,
+  put,
+  reading,
+  refresh,
+  tempHome,
+} from "./fixture"
 import { integrityOf, laterThan, pack, type Packed, packageOf, registry, type Registry, versionOf } from "./registry"
 
 const PLAIN = { updateVersion: 1, current: PROGRAM_VERSION, previous: null, pending: null, trial: null, last: null }
@@ -47,7 +61,12 @@ afterEach(() => {
 
 /** A node that a launcher started, with its hub. */
 const world = async (
-  more: { readonly pointer?: object; readonly launcher?: Option<number>; readonly limits?: Partial<Limits> } = {},
+  more: {
+    readonly pointer?: object
+    readonly launcher?: Option<number>
+    readonly limits?: Partial<Limits>
+    readonly processes?: Partial<ProcessSource>
+  } = {},
 ) => {
   const hub = await fakeHub()
   const p = joined(places(), hub.url)
@@ -58,6 +77,7 @@ const world = async (
     openNode({
       ...{ places: p, read: (host: string) => Promise.resolve(reading(host)), leave, confirm },
       ...{ launcher: more.launcher ?? Option(1), limits: more.limits ?? {} },
+      processes: more.processes ?? noProcesses(),
     })
   return { hub, p, open, leave, confirm }
 }
@@ -101,6 +121,39 @@ describe("an order to update", () => {
     ])
     expect(w.hub.results).toEqual([])
     await node.close()
+  })
+  it("looks for no running agent once it is about to end", async () => {
+    const proc = join(tempHome(), "proc")
+    const limits = { firstLookMs: 0, runningMs: 0 }
+    const w = await world({ limits, processes: { platform: "linux", proc } })
+    const seen = () =>
+      readItems(w.p)
+        .orThrow()
+        .filter((i) => i.kind === RUNNING).length
+    const runs = () => {
+      mkdirSync(join(proc, "10"), { recursive: true })
+      writeFileSync(join(proc, "10/stat"), `10 (claude) S 1 ${"0 ".repeat(17)}1 0`)
+    }
+    w.hub.orders.push(updateTo(NEXT, GOOD))
+    const node = w.open()
+    await node.sync()
+    await vi.waitFor(() => expect(w.leave).toHaveBeenCalledOnce(), 10_000)
+    // Only now there is one to find.
+    runs()
+    for (const _ of [1, 2, 3]) {
+      await node.sync()
+      await new Promise((done) => setTimeout(done, 40))
+    }
+    expect(seen()).toBe(0)
+    await node.close()
+    // One that stays finds it.
+    point(w.p)
+    const next = w.open()
+    await vi.waitFor(async () => {
+      await next.sync()
+      expect(seen()).toBe(1)
+    }, 5000)
+    await next.close()
   })
   it("writes down which version was approved, by whom, and does so before anything is fetched", async () => {
     const w = await world()

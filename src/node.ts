@@ -83,7 +83,7 @@ export type Limits = {
   readonly runningMs: number
   readonly running: RunningLimits
 } & TellingLimits
-const LIMITS: Limits = {
+export const LIMITS: Limits = {
   ...{ updateMs: OS_UPDATE_MOST_MS, commandMs: RUN_COMMAND_MOST_MS, graceMs: 30_000 },
   ...{ rebootMs: 30_000, quietMs: 5 * 60_000, fetchMs: FETCH_MS, stagedMs: 10_000 },
   ...{ historyMs: WRITE_EVERY_MS, toolsMs: 6 * 60 * 60_000, firstLookMs: 60_000 },

@@ -289,7 +289,7 @@ It knows `claude`, `codex`, `gemini`, `opencode` and `aider`, and shows only tho
 - **On macOS** it runs `/bin/ps`, which gives the name of a program and not its script. So one that `node` or `python` runs is missed there, unless it gives itself its own name. The working folder is not known there.
 - **On another system** it is not known, and the command says so.
 - **What is kept:** the kind `agent-running`, one thing for each agent that runs, with how many as its value. In `detail` are the oldest start (`oldestAt`), at most 20 folders (`folders`), and how many more there are (`moreFolders`). When none of an agent runs any more, it goes from the list. It is never among the changes.
-- **Each process counts.** An agent that starts itself again as a second process counts as two.
+- **An agent that started itself again as a second process counts once,** as `codex` from npm can do. The first of the two is what counts. One that another agent started through a shell counts by itself.
 - **What the node started is left out,** such as an agent that it asks for its version. The command can't tell, so it may show such a one for a moment.
 - **When:** a minute after the start and then every 5 minutes, with no hub too. On Linux also while a job runs, on macOS not. Not while the version is on trial.
 - **How much:** at most 20,000 processes, and 2 seconds on Linux or 5 on macOS. A look that could not finish changes nothing in the list, and `fleet-node status` says why. It also says how many ran at the last look.

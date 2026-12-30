@@ -17,6 +17,7 @@ import { AGENTS } from "./tools"
 export type Running = {
   readonly agent: string
   readonly pid: number
+  readonly parent: number
   /** None when it would be a time that can't be right. */
   readonly startedAt: Option<number>
   /** Not known on macOS, or when it can't be read. */
@@ -168,7 +169,7 @@ const inProc = async (at: number, given: Given, { keep, fail, goesOn }: Work): P
         if (isOwn({ pid, parent }, self, Map(await above(parent, MOST_STEPS)))) return []
         const cwd = (await Try.fromPromise(readlink(join(proc, String(pid), "cwd")))).toOption()
         const folder = cwd.filter(isAbsolute).map(shown)
-        return [{ agent: known, pid, startedAt: startOf(ticks, await machineAt()), folder }]
+        return [{ agent: known, pid, parent, startedAt: startOf(ticks, await machineAt()), folder }]
       },
     )
   }
@@ -233,7 +234,7 @@ const inPs = async (at: number, given: Given, { keep, fail, goesOn, signal }: Wo
         all.flatMap(({ pid, parent, uid: owner, start, agent }) => {
           if (owner !== uid || agent.isNone() || isOwn({ pid, parent }, self, parents)) return []
           const startedAt = Option(Date.parse(`${start} UTC`)).filter((t) => t > 0 && t <= at)
-          return agent.toArray().map((known) => ({ agent: known, pid, startedAt, folder: None<string>() }))
+          return agent.toArray().map((known) => ({ agent: known, pid, parent, startedAt, folder: None<string>() }))
         }),
       )
     },
@@ -268,7 +269,18 @@ export const lookAtRunning = (
     if (platform === "linux") return inProc(at, given, work)
     fail("which programs run is not known on this system")
   }
-  return until(run(), () => ({ at, found: found.get().toArray(), why: why(), isWhole: isWhole.get() && !isLate() }))
+  return until(run(), () => ({
+    at,
+    found: withoutSecond(found.get().toArray()),
+    why: why(),
+    isWhole: isWhole.get() && !isLate(),
+  }))
+}
+
+/** `codex` from npm can be a script that starts the real program under itself. The two are one agent, and the upper one stays. */
+const withoutSecond = (found: ReadonlyArray<Running>): ReadonlyArray<Running> => {
+  const agents = Map(found.map((r) => [r.pid, r.agent] as const))
+  return found.filter((r) => !agents.get(r.parent).contains(r.agent))
 }
 
 const MOST_FOLDERS = 20
