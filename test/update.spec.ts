@@ -256,14 +256,19 @@ describe("an order to update", () => {
     ])
     expect(versionsOf(w.p)).toEqual([])
   })
-  it("fails when the registry has no such file, sends too much, or is too slow", async () => {
-    const w = await world({ limits: { fetchMs: 700 } })
+  /** Why an update fails, on a node that gives the file so long to come. */
+  const failing = async (fetchMs: number) => {
+    const w = await world({ limits: { fetchMs } })
     const node = w.open()
-    const why = async () => {
+    return async () => {
       const order = updateTo(NEXT, GOOD)
       w.hub.orders.push(order)
       return (await resultOf(w, node, order))[0]!.why
     }
+  }
+  it("fails when the registry has no such file, sends too much, or can't be reached", async () => {
+    // Long, because 20 MB take a while on a busy machine.
+    const why = await failing(10_000)
     npm.answer = (_, res) => res.writeHead(404).end()
     expect(await why()).toBe("the registry answered 404")
     npm.answer = (_, res) => res.writeHead(302, { location: `${npm.url}/elsewhere` }).end()
@@ -271,12 +276,15 @@ describe("an order to update", () => {
     expect(npm.asked).not.toContain("/elsewhere")
     npm.answer = (_, res) => res.end(Buffer.alloc(20_000_001))
     expect(await why()).toBe("the file is over 20 MB")
-    npm.answer = (_, res) => void res.write("a")
-    expect(await why()).toBe("the registry did not send the file in time")
     npm.answer = (req) => void req.socket.destroy()
     expect(await why()).toBe("the registry could not be reached")
     process.env[REGISTRY_ENV] = "file:///tmp"
     expect(await why()).toBe(`${REGISTRY_ENV} is no address`)
+  }, 20_000)
+  it("fails when the registry is too slow", async () => {
+    const why = await failing(700)
+    npm.answer = (_, res) => void res.write("a")
+    expect(await why()).toBe("the registry did not send the file in time")
   })
   it("takes a file of exactly 20 MB, as far as its size goes", async () => {
     const bytes = Buffer.alloc(20_000_000)
