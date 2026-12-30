@@ -423,7 +423,9 @@ const node = async (launcher = None<number>(), local = `{"localVersion":1,"tools
   const p = joined(places(), hub.url)
   writePolicy(p)
   put(localPath(p), local)
-  const read = (host: string) => Promise.resolve(reading(host))
+  // A clock of its own, that stands still: a sample is kept for each minute, and a real one can end at any time.
+  const at = Date.now()
+  const read = (host: string) => Promise.resolve({ ...reading(host), at })
   const open = (limits: Partial<Limits> = { toolsMs: 0 }) =>
     openNode({ places: p, read, launcher, systemDirs: [], limits: { tellMs: 0, ...limits } })
   return { hub, p, open }

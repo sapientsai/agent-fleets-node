@@ -84,6 +84,7 @@ const OF_INVENTORY = [
   "stateOfIt",
   "closeIt",
 ]
+const OF_LOOKS = OF_INVENTORY.filter((name) => name.startsWith("saw"))
 describe("a history or an inventory that throws", () => {
   it.each(["open", "take", "state", "close", "epoch", "after", ...OF_INVENTORY])(
     "in `%s` costs no sync, no order and no stop",
@@ -99,8 +100,9 @@ describe("a history or an inventory that throws", () => {
       })
       // Before any job, because it looks at the tools only while none runs.
       await node.sync()
-      // Long enough for the looks that come one after the other.
-      await new Promise((done) => setTimeout(done, 50))
+      // The looks come one after the other, and nobody says how long each takes.
+      if (OF_LOOKS.includes(name)) await vi.waitFor(() => expect(bad.asked).toContain(name), 4000)
+      if (OF_INVENTORY.includes(name)) await vi.waitFor(() => expect(hub.histories.length).toBeGreaterThan(0), 4000)
       const [first, long] = [refresh(), jobOrder("long")]
       hub.orders.push(first, long)
       await node.sync()
@@ -110,7 +112,6 @@ describe("a history or an inventory that throws", () => {
         reading: "kept",
       })
       expect(hub.results.map((r) => [r.id, r.state])).toContainEqual([first.id, "done"])
-      if (OF_INVENTORY.includes(name)) expect(hub.histories.length).toBeGreaterThan(0)
       // The job that runs is still ended, and that is written down.
       await node.close()
       expect(readFileSync(`${p.state}/outbox.json`, "utf8")).toContain(long.id)
