@@ -1,6 +1,8 @@
 # Changelog
 
-## Not released yet
+## 0.3.0, 2026-12-30
+
+**After the update the node does one thing by itself that 0.2.0 did not.** It keeps a dated history of what its machine has, on that machine. The hub is told no more than before. `docs/node.md` in the repository says how to turn it off.
 
 - Added: the node keeps each change of what its machine has, with its date: the release of the system, 16 tools with their versions, and its own version. It is in the new `~/.local/share/fleet-node/inventory.db`, and the hub is told no more than before. `"inventory": false` in `local.json` turns it off.
 - Added: `fleet-node inventory` tells what is here and since when, with no hub. `--changes` gives the changes, `--since <days>` only the last ones, and `--json` gives either as JSON.
