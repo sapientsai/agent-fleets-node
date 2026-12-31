@@ -29,6 +29,7 @@ import { localIn, localPath } from "../src/local"
 import { type Limits, type NodeStatus, openNode, statusPath } from "../src/node"
 import { pointerPath } from "../src/pointer"
 import {
+  besidesCounts,
   call,
   fakeHub,
   jobOrder,
@@ -568,7 +569,7 @@ describe("a node that looks for clones", () => {
     expect(statusIn(w.p).inventory?.clones).toEqual({ here: 0, why: null })
     expect((await call(w.p, "status")).out).not.toContain("git clones")
   })
-  it("keeps them here, and tells the hub nothing of them", async () => {
+  it("keeps them here, and tells the hub no more of them than how many", async () => {
     const at = tempHome()
     const config = FOLLOWS.replace("https://", `https://someone:${HUSH}@`)
     for (let i = 0; i < 120; i++) make(join(at, `clone-${i}`), { ...PLAIN, config })
@@ -590,7 +591,8 @@ describe("a node that looks for clones", () => {
     const told = w.hub.histories.flatMap((r: HistoryRequest) => (r.changes ?? []) as ReadonlyArray<Change>)
     expect(new Set(told.map((c) => c.kind))).toEqual(new Set(["os", "program"]))
     const said = JSON.stringify([w.hub.histories, w.hub.seen])
-    for (const no of [at, "clone-", "repo", "git.example", A, HUSH]) expect(said).not.toContain(no)
+    for (const no of [at, "clone-", "git.example", A, HUSH]) expect(said).not.toContain(no)
+    expect(besidesCounts(w.hub)).not.toContain("repo")
     // Nor is a password anywhere on this machine.
     expect(dbText(w.p)).toContain("git.example/team/app.git")
     for (const no of [HUSH, "someone"]) expect(dbText(w.p)).not.toContain(no)

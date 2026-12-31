@@ -8,7 +8,7 @@ import type { DatabaseSync } from "node:sqlite"
 
 import { type Either, Map, None, Option, Try, type Wire } from "functype"
 
-import type { Change } from "./contract"
+import type { Change, CountRow } from "./contract"
 import { type DbFile, inOne, numberIn, openDb, readDb, whyOf } from "./database"
 import type { Places } from "./files"
 
@@ -59,6 +59,8 @@ export type Facts = {
   readonly forget: (kinds: ReadonlyArray<string>) => Either<Error, void>
   /** Puts these in place of all that is here of this kind. For what comes and goes too often: none of it is ever a change. */
   readonly swap: (kind: string, seen: ReadonlyArray<Sight>) => Either<Error, void>
+  /** How many things of these kinds are here, by kind and by the first part of their names. That part is null for a git clone. */
+  readonly counts: (kinds: ReadonlyArray<string>) => Either<Error, ReadonlyArray<CountRow>>
   readonly count: () => FactCount
   readonly close: () => void
 }
@@ -106,6 +108,14 @@ const KEPT = `SELECT seq FROM fact WHERE seq IN (${NEWEST}) AND NOT (there = 0 A
 const OF_KINDS = "kind IN (SELECT value FROM json_each(?))"
 /** Counted only among the kinds that are wanted, or the others would push them out. */
 const LAST = `SELECT seq FROM fact WHERE ${OF_KINDS} ORDER BY seq DESC LIMIT ?`
+/** Of these the value is a number, and so there is a sum. */
+const NUMBERS: ReadonlyArray<string> = [SESSIONS, RUNNING]
+/** The name of a clone is its path, so not even the first part of it is taken. */
+const COUNTS = `
+  SELECT kind, count(*) AS items, coalesce(sum(CASE WHEN kind IN ('${SESSIONS}', '${RUNNING}') THEN CAST(value AS INTEGER) END), 0) AS total,
+    CASE WHEN kind = '${REPO}' THEN NULL ELSE substr(name, 1, instr(name || '/', '/') - 1) END AS agent
+  FROM item WHERE ${OF_KINDS} GROUP BY kind, agent ORDER BY kind, agent
+`
 const NOTE = `
   INSERT INTO item (${ITEM_KEYS}) VALUES (?, ?, ?, ?, ?, ?)
   ON CONFLICT DO UPDATE SET value = excluded.value, detail = excluded.detail, since = excluded.since, seenAt = excluded.seenAt
@@ -197,6 +207,16 @@ const factsOf = (db: DatabaseSync): Facts => ({
           ),
         )
       }),
+    ).toEither(whyOf),
+  counts: (kinds) =>
+    Try(() =>
+      db
+        .prepare(COUNTS)
+        .all(JSON.stringify(kinds))
+        .map(({ kind, agent, items, total }) => ({
+          ...{ kind: String(kind), agent: Option(agent).map(String).orNull(), items: Number(items) },
+          total: NUMBERS.includes(String(kind)) ? Number(total) : null,
+        })),
     ).toEither(whyOf),
   count: () =>
     Try(() => ({

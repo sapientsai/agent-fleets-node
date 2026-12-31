@@ -3,9 +3,17 @@ import { type Either, List, Map, None, Option, Ref, Set, Try, Tuple } from "func
 
 import type { Clone } from "./clone"
 import { type CloneLook, isIn } from "./clones"
-import { type Change, changesIn as goodChangesIn, type Inventory, MOST_CHANGES } from "./contract"
+import {
+  type Change,
+  changesIn as goodChangesIn,
+  type Counts,
+  type Inventory,
+  MOST_CHANGES,
+  MOST_COUNT,
+} from "./contract"
 import { type Fact, type Facts, keyOf, openFacts, REPO, RUNNING, SESSIONS, SETUP, type Sight } from "./facts"
 import { because, type Places } from "./files"
+import type { Local } from "./local"
 import { byAgent, type RunningLook } from "./running"
 import type { SessionLook } from "./sessions"
 import type { SetupLook } from "./setup"
@@ -18,6 +26,15 @@ const TOLD_OF_LAST = 100
 /** What the hub may be told of. All else that is kept here stays here. */
 const TOLD: ReadonlyArray<string> = ["os", "program"]
 const TOLD_WITH_TOOLS: ReadonlyArray<string> = List(TOLD).add("tool").toArray()
+
+/** Of what else it may be told how many there are, and never more than that. Only while somebody looks, or the number is an old one. */
+const countedIn = ({ repoDirs, agentSetup, agentSessions, agentRunning }: Local): ReadonlyArray<string> =>
+  List(agentSetup ? SETUP : [])
+    .concat(List(repoDirs.length > 0 ? [REPO] : []))
+    .concat(List(agentSessions ? [SESSIONS] : []))
+    .concat(List(agentRunning ? [RUNNING] : []))
+    .toArray()
+const capped = (n: number): number => Math.min(Math.max(0, n), MOST_COUNT)
 
 type Source = "tools" | "clones" | "setup" | "sessions" | "running"
 export type InventoryState = {
@@ -41,6 +58,8 @@ export type InventoryState = {
   readonly off: Option<string>
   /** Why the hub is not told of the changes, when they can't be read. */
   readonly notTold: Option<string>
+  /** The same of the counts. */
+  readonly countsNotTold: Option<string>
 }
 export type Keeper = {
   /** After a look that ran to its end. */
@@ -61,6 +80,8 @@ export type Keeper = {
   readonly runs: (version: string, at: number) => void
   /** What the hub is to be told of the changes, or None when there is nothing or it can't be read. */
   readonly toTell: (hasTools: boolean) => Option<ReadonlyArray<Change>>
+  /** How many there are of all else, or None when it can't be read. With nothing here it has no rows, so that the hub hears of that too. */
+  readonly toCount: (local: Local, at: number) => Option<Counts>
   readonly state: () => InventoryState
   readonly close: () => void
 }
@@ -69,7 +90,7 @@ export const noInventory = (why: string): Keeper => ({
   ...{ sawSessions: () => undefined, forgetSessions: () => undefined },
   ...{ sawRunning: () => undefined, forgetRunning: () => undefined },
   ...{ saw: () => undefined, sawClones: () => undefined, runs: () => undefined, close: () => undefined },
-  toTell: () => None(),
+  ...{ toTell: () => None(), toCount: () => None() },
   state: () => ({
     kept: 0,
     changedAt: None(),
@@ -84,6 +105,7 @@ export const noInventory = (why: string): Keeper => ({
     runningFault: None(),
     off: Option(why),
     notTold: None(),
+    countsNotTold: None(),
   }),
 })
 /** Only what differs from the newest of its name is a change. */
@@ -121,6 +143,7 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
   const faults = Ref(Map<Source, string>([]))
   const count = Ref(store.count())
   const notTold = Ref(None<string>())
+  const countsNotTold = Ref(None<string>())
   const isClosed = Ref(false)
   const running = Ref(None<string>())
   /** For each tool that was there, how many looks in a row did not find it. */
@@ -231,8 +254,35 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
         },
       )
   }
+  const toCount = (local: Local, at: number): Option<Counts> => {
+    if (isClosed.get()) return None()
+    return Try(() => store.counts(countedIn(local)))
+      .toEither((e) => new Error(`it broke (${because(e).message})`))
+      .flatMap((read) => read)
+      .fold(
+        (e) => {
+          const why = `inventory.db: ${e.message}`
+          if (!countsNotTold.getAndSet(Option(why)).contains(why))
+            warn(`the hub is not told how many things this machine has: ${why}`)
+          return None<Counts>()
+        },
+        (rows) => {
+          countsNotTold.set(None())
+          return Option({
+            at,
+            rows: rows
+              // A name that begins with anything but an agent would be told with it.
+              .filter(({ kind, agent }) => (agent === null ? kind === REPO : AGENTS.includes(agent)))
+              .map(({ kind, agent, items, total }) => ({
+                ...{ kind, agent, items: capped(items), total: total === null ? null : capped(total) },
+              })),
+          })
+        },
+      )
+  }
   return {
     toTell,
+    toCount,
     // This program is there too, as long as it looks.
     saw: (look) =>
       note(
@@ -293,6 +343,7 @@ export const keeperIn = (store: Facts, warn: (text: string) => void): Keeper => 
         .headOption()
         .map(([, why]) => why),
       notTold: notTold.get(),
+      countsNotTold: countsNotTold.get(),
     }),
     close: () => {
       isClosed.set(true)

@@ -156,17 +156,25 @@ export type FakeHub = {
   readonly keptUpTo: Map<string, number>
   /** False for a hub of before, which passes over the changes and says nothing of them. */
   takesChanges: boolean
+  /** The same for the counts. */
+  takesCounts: boolean
   /** What it says to one in place of that, while it is set: a status, an answer, or nothing at all with null. */
   onHistory: ((r: HistoryRequest) => unknown) | null
   readonly close: () => void
 }
+/** What was told but for how many there are, which `counts.spec.ts` looks at. */
+export const besidesCounts = (hub: FakeHub): string =>
+  JSON.stringify([hub.histories.map(({ counts: _, ...rest }) => rest), hub.seen])
 const tellHistory = (hub: FakeHub, r: HistoryRequest, res: ServerResponse): void => {
   hub.histories.push(r)
   if (hub.onHistory === null) {
     const last = r.samples.at(-1) as Sample | undefined
     const upTo = Math.max(hub.keptUpTo.get(r.epoch) ?? 0, last?.seq ?? 0)
     hub.keptUpTo.set(r.epoch, upTo)
-    const kept = hub.takesChanges && Array.isArray(r.changes) ? { changes: "kept" } : {}
+    const kept = {
+      ...(hub.takesChanges && Array.isArray(r.changes) ? { changes: "kept" } : {}),
+      ...(hub.takesCounts && (r.counts ?? null) !== null ? { counts: "kept" } : {}),
+    }
     res.end(JSON.stringify({ historyVersion: 1, epoch: r.epoch, upTo, ...kept }))
     return
   }
@@ -202,7 +210,7 @@ export const fakeHub = async (): Promise<FakeHub> => {
     orders: [],
     results: [],
     answer: null,
-    ...{ histories: [], keptUpTo: new Map(), takesChanges: true, onHistory: null },
+    ...{ histories: [], keptUpTo: new Map(), takesChanges: true, takesCounts: true, onHistory: null },
     close,
   }
   return hub

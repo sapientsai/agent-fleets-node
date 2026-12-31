@@ -9,6 +9,7 @@ import {
   batchChallenge,
   batchIn,
   changesIn,
+  countsIn,
   healIn,
   historyAnswerIn,
   historyRequestIn,
@@ -66,25 +67,38 @@ describe("the fixtures", () => {
     ).toBe(true)
   })
   it.each(historyRequests)("have the bytes of a history, and what is good in it: $name", ({ bytes, ...good }) => {
-    const { epoch, samples, inventory, heal, changes = null } = historyRequestIn(JSON.parse(bytes)).orThrow()
+    const {
+      epoch,
+      samples,
+      inventory,
+      heal,
+      changes = null,
+      counts = null,
+    } = historyRequestIn(JSON.parse(bytes)).orThrow()
     expect({
       ...{ name: good.name, epoch, samples: samples.flatMap((s) => sampleIn(s).toOption().toArray()) },
       inventory: inventory === null ? null : inventoryIn(inventory).orThrow(),
       heal: heal === null ? null : healIn(heal).orThrow(),
       changes: changes === null ? null : changesIn(changes).orThrow(),
+      counts: counts === null ? null : countsIn(counts).orThrow(),
     }).toEqual(good)
   })
-  it("have bytes of a history as a node writes them, of before the changes and of now", () => {
+  it("have bytes of a history as a node writes them, of before the changes, of before the counts and of now", () => {
     const names = (of: typeof historyRequests) => of.map((h) => h.name)
     const before = historyRequests.filter(({ bytes, epoch, samples, inventory, heal }) => {
       return JSON.stringify({ historyVersion: 1, epoch, samples, inventory, heal }) === bytes
     })
     expect(names(before)).toEqual(names(historyRequests.slice(0, 3)))
-    const now = historyRequests.filter(({ bytes, epoch, samples, inventory, heal, changes }) => {
+    const second = historyRequests.filter(({ bytes, epoch, samples, inventory, heal, changes }) => {
       return JSON.stringify({ historyVersion: 1, epoch, samples, inventory, heal, changes }) === bytes
     })
-    expect(names(now)).toEqual(names(historyRequests.slice(5)))
-    expect(now.map((h) => h.changes?.length)).toEqual([5, undefined])
+    expect(names(second)).toEqual(names(historyRequests.slice(5, 7)))
+    expect(second.map((h) => h.changes?.length)).toEqual([5, undefined])
+    const now = historyRequests.filter(({ bytes, epoch, samples, inventory, heal, changes, counts }) => {
+      return JSON.stringify({ historyVersion: 1, epoch, samples, inventory, heal, changes, counts }) === bytes
+    })
+    expect(names(now)).toEqual(names(historyRequests.slice(7)))
+    expect(now.map((h) => h.counts?.rows.length)).toEqual([4, 0, undefined])
   })
   it.each(historyAnswers)("have the bytes of an answer to a history: $name", ({ bytes, answer }) => {
     expect(historyAnswerIn(JSON.parse(bytes)).orThrow()).toEqual(answer)

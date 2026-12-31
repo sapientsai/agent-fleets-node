@@ -17,7 +17,7 @@ import { localIn } from "../src/local"
 import { type NodeStatus, statusPath } from "../src/node"
 import { pointerPath } from "../src/pointer"
 import { lookAtSessions, SESSION_LIMITS, type SessionLook, type Sessions } from "../src/sessions"
-import { call, jobOrder, places, put, script, writePolicy } from "./fixture"
+import { besidesCounts, call, jobOrder, places, put, script, writePolicy } from "./fixture"
 import { type Files, homeWith, node, someSyncs, until, write } from "./home"
 
 const seen = vi.hoisted(() => ({
@@ -343,7 +343,7 @@ const ALL = Object.entries(COUNTS).map(([name, count]) => [name, String(count)])
 const inHome = (home: string) => seen.paths.filter((path) => path.startsWith(home))
 
 describe("a node that looks at the sessions", () => {
-  it("does so with no word in local.json, keeps nothing of what is in one, and tells the hub nothing of it", async () => {
+  it("does so with no word in local.json, keeps nothing of what is in one, and tells the hub no more of it than how many", async () => {
     const w = await node(FULL)
     const n = w.open()
     await until(n, () => expect(items(w.p)).toEqual(ALL))
@@ -353,7 +353,8 @@ describe("a node that looks at the sessions", () => {
     await until(again, () => expect(w.hub.histories.slice(before).some((r) => r.changes !== null)).toBe(true))
     await again.close()
     const said = JSON.stringify([w.hub.histories, w.hub.seen])
-    for (const no of [SESSIONS, "claude", "codex", "-srv-", SECRET]) expect(said).not.toContain(no)
+    for (const no of ["claude/", "codex/", "-srv-", SECRET]) expect(said).not.toContain(no)
+    for (const no of [SESSIONS, "claude", "codex"]) expect(besidesCounts(w.hub)).not.toContain(no)
     const files = ["inventory.db", "inventory.db-wal"].map((f) => join(w.p.data, f)).filter((f) => existsSync(f))
     const kept = files.map((f) => readFileSync(f, "latin1")).join("")
     expect(kept).toContain("claude/-srv-a")

@@ -29,7 +29,19 @@ import { type Limits, type NodeStatus, openNode, statusPath } from "../src/node"
 import { pointerPath } from "../src/pointer"
 import { lookAtSetup, SETUP_LIMITS, type SetupLook } from "../src/setup"
 import { serversIn } from "../src/toml"
-import { call, fakeHub, jobOrder, joined, places, put, reading, script, tempHome, writePolicy } from "./fixture"
+import {
+  besidesCounts,
+  call,
+  fakeHub,
+  jobOrder,
+  joined,
+  places,
+  put,
+  reading,
+  script,
+  tempHome,
+  writePolicy,
+} from "./fixture"
 import { type Files, homeWith, node, someSyncs, until, write } from "./home"
 
 /** Which folders are looked in, so that a test can say that none was. */
@@ -604,7 +616,7 @@ const setupOf = (p: Places): ReadonlyArray<string> =>
 const RULE = { ".claude/CLAUDE.md": "a" }
 
 describe("a node that looks at what the agent programs have", () => {
-  it("does so with no word in local.json, keeps no secret, and tells the hub nothing of it", async () => {
+  it("does so with no word in local.json, keeps no secret, and tells the hub no more of it than how many", async () => {
     const w = await node(FULL)
     const n = w.open()
     await until(n, () => expect(setupOf(w.p)).toHaveLength(ROWS.length))
@@ -616,7 +628,8 @@ describe("a node that looks at what the agent programs have", () => {
     const told = w.hub.histories.flatMap((r: HistoryRequest) => (r.changes ?? []) as ReadonlyArray<Change>)
     expect(new Set(told.map((c) => c.kind))).toEqual(new Set(["os", "program"]))
     const said = json([w.hub.histories, w.hub.seen])
-    for (const no of [...SETUP, "claude", "codex", "@shop", hashOf("skill"), SECRET]) expect(said).not.toContain(no)
+    for (const no of ["claude/", "codex/", "@shop", hashOf("skill"), SECRET]) expect(said).not.toContain(no)
+    for (const no of [...SETUP, "claude", "codex"]) expect(besidesCounts(w.hub)).not.toContain(no)
     expect(bytesOf(w.p)).toContain("claude/on@shop")
     for (const no of [SECRET, "a.example", "rule two", "of-a-project"]) expect(bytesOf(w.p)).not.toContain(no)
     for (const f of [statusPath(w.p), join(w.p.state, "audit.jsonl")])

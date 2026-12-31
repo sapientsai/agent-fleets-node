@@ -44,6 +44,10 @@ export const MOST_TOOLS = 64
 export const MOST_RULES = 8
 /** The most changes of what a machine has that one request tells. */
 export const MOST_CHANGES = 200
+/** The most rows of counts that one request tells. */
+export const MOST_COUNTS = 64
+/** What a number in one of them can be at most. */
+export const MOST_COUNT = 1_000_000
 const MOST_OS_RELEASE = 64
 const MOST_CHANGE_VALUE = 64
 const MOST_REASON = 200
@@ -196,6 +200,26 @@ export type Change = Wire<{
   /** False when it went away. */
   readonly there: boolean
 }>
+/**
+ * How many things the machine has of the kinds that are not told by name. No name, no path and nothing else of what is counted is
+ * in it.
+ */
+export type Counts = {
+  /** When the node made it. */
+  readonly at: number
+  /** One for each kind and agent of which something is here. */
+  readonly rows: ReadonlyArray<CountRow>
+}
+export type CountRow = Wire<{
+  /** Such as `repo`, `agent-skill` or `agent-running`. A later node may tell of more. */
+  readonly kind: string
+  /** The agent program that it is of, such as `claude`. Null for a kind that is of none. */
+  readonly agent: string | null
+  /** How many things of that kind and agent are here. */
+  readonly items: number
+  /** What those stand for together, when each of them is a number itself: the sessions, or the processes that run. Else null. */
+  readonly total: number | null
+}>
 /** How one rule by which the machine mends itself is doing. It never says what the rule runs. */
 export type HealState = Wire<{
   readonly name: string
@@ -222,6 +246,8 @@ export type HistoryRequest = {
    * earlier node doesn't send it, and that says the same.
    */
   readonly changes?: unknown
+  /** For `countsIn`: all the counts as they are now, to be put in place of what the hub held. The rest is as with `changes`. */
+  readonly counts?: unknown
 }
 export type HistoryAnswer = {
   readonly historyVersion: typeof HISTORY_VERSION
@@ -237,6 +263,8 @@ export type HistoryAnswer = {
    * them as told, so a hub of before is told again once it knows them.
    */
   readonly changes?: "kept"
+  /** The same for the counts. */
+  readonly counts?: "kept"
 }
 export type JoinRequest = {
   readonly joinVersion: typeof JOIN_VERSION
@@ -425,6 +453,13 @@ const changeKeys: Keys = {
   there: checkIf((v) => typeof v === "boolean", "true or false"),
 }
 const changesShape: Check = (v) => listOf(MOST_CHANGES, "changes", open(changeKeys))(v, "changes")
+const count = checkIf(
+  (v) => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= MOST_COUNT,
+  `a whole number from 0 to ${MOST_COUNT}`,
+)
+const countKeys: Keys = { kind: plainName, agent: orNull(plainName), items: count, total: orNull(count) }
+const countsKeys: Keys = { at: whole, rows: listOf(MOST_COUNTS, "rows", open(countKeys)) }
+const countsShape: Check = (v) => open(countsKeys)(v, "counts")
 const healKeys: Keys = {
   name: plainName,
   state: checkIf(
@@ -520,17 +555,18 @@ export const isNear = (contract: number): boolean => Math.abs(contract - CONTRAC
 /** Only the envelope. Each order still has to be checked. */
 export const syncAnswerIn = (v: unknown): Either<Error, SyncAnswer> =>
   checked<SyncAnswer>(open(syncAnswerKeys))(v).map(known(syncAnswerKeys))
-/** Only the envelope. Each sample, the inventory, the rules and the changes still have to be checked. */
+/** Only the envelope. Each sample, the inventory, the rules, the changes and the counts still have to be checked. */
 export const historyRequestIn = (v: unknown): Either<Error, HistoryRequest> =>
   checked<HistoryRequest>(open(historyRequestKeys), undefined, ["historyVersion", HISTORY_VERSION])(v).map(
-    known({ ...historyRequestKeys, changes: anything }),
+    known({ ...historyRequestKeys, changes: anything, counts: anything }),
   )
 export const historyAnswerIn = (v: unknown): Either<Error, HistoryAnswer> =>
   checked<HistoryAnswer>(open(historyAnswerKeys), undefined, ["historyVersion", HISTORY_VERSION])(v).map(
-    ({ historyVersion, epoch, upTo: at, changes }) => ({
+    ({ historyVersion, epoch, upTo: at, changes, counts }) => ({
       ...{ historyVersion, epoch, upTo: at },
       // Any other word is as none, and the rest still counts.
       ...(changes === "kept" ? { changes } : {}),
+      ...(counts === "kept" ? { counts } : {}),
     }),
   )
 export const sampleIn = (v: unknown): Either<Error, Sample> =>
@@ -544,6 +580,8 @@ export const healIn = (v: unknown): Either<Error, ReadonlyArray<HealState>> =>
 /** The oldest first, by the order in which the node noted them: its clock can have been set back between two. */
 export const changesIn = (v: unknown): Either<Error, ReadonlyArray<Change>> =>
   checked<ReadonlyArray<Change>>(changesShape)(v).map((changes) => changes.map(known(changeKeys)))
+export const countsIn = (v: unknown): Either<Error, Counts> =>
+  checked<Counts>(countsShape)(v).map(({ at, rows }) => ({ at, rows: rows.map(known(countKeys)) }))
 export const joinRequestIn = checked<JoinRequest>(joinRequestShape, undefined, ["joinVersion", JOIN_VERSION])
 export const joinAnswerIn = checked<JoinAnswer>(joinAnswerShape)
 /** The id of what may be a bad order or result, so that it can still be answered or told of. None when that is bad too. */

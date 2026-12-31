@@ -513,6 +513,7 @@ describe("a node that keeps what the machine has", () => {
       agentSetup: { here: 0, why: null },
       agentSessions: { here: 0, why: null },
       agentRunning: { here: 0, why: null },
+      counts: { notTold: null },
       off: "local.json is no good",
       notTold: null,
     })
@@ -579,7 +580,15 @@ describe("a node that keeps what the machine has", () => {
     )
     expect(told.at(-1)).toEqual(readFacts(w.p).orThrow().toReversed())
     for (const r of w.hub.histories) {
-      expect(Object.keys(r).toSorted()).toEqual(["changes", "epoch", "heal", "historyVersion", "inventory", "samples"])
+      expect(Object.keys(r).toSorted()).toEqual([
+        "changes",
+        "counts",
+        "epoch",
+        "heal",
+        "historyVersion",
+        "inventory",
+        "samples",
+      ])
       if (r.inventory !== null) expect(Object.keys(r.inventory as object)).toEqual(["at", "osRelease", "tools"])
     }
     expect(Object.keys(w.hub.seen[0]!.body).toSorted()).toEqual(["node", "reading", "results", "syncVersion"])

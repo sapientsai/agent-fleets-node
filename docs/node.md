@@ -40,6 +40,7 @@ Once a minute at most, and only when there is something new, it also sends these
 - how busy the machine was in each minute,
 - the release of the system, and which tools are here with their versions,
 - when each of those changed, and when the version of `fleet-node` did, as this machine noted it. 0.3.0 doesn't send this,
+- how many git clones, rule files, skills, sessions and the like are here, and how many agent programs run. Never which. 0.4.0 doesn't send this,
 - how each rule is doing by which the machine mends itself.
 
 ## Keep it running
@@ -130,6 +131,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 
 **From 0.3.0 the node also keeps an inventory,** on this machine. **After 0.3.0 it also tells the hub the changes in it,** each with its date, and it finds more tools: agent programs, and what is in a user's own folders. And it keeps, on this machine only, the names of what your agent programs are set up with, how many sessions they have, and which of them run. See below.
 
+**After 0.4.0 it also tells the hub how many of those there are,** as numbers with no name: how many git clones, and for each agent program how many rule files, skills, commands, subagents, plugins, tool servers and sessions it has, and how many of it run. `{ "localVersion": 1, "counts": false }` turns that off. See below.
+
 | To turn off                                            | Write                                                     |
 | ------------------------------------------------------ | --------------------------------------------------------- |
 | The history, both keeping it and telling it            | `{ "localVersion": 1, "history": false }`                 |
@@ -139,6 +142,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 | Looking at what the agent programs are set up with     | `{ "localVersion": 1, "agentSetup": false }`              |
 | Counting the sessions of the agent programs            | `{ "localVersion": 1, "agentSessions": false }`           |
 | Noting which agent programs run                        | `{ "localVersion": 1, "agentRunning": false }`            |
+| Telling the hub how many there are of these four       | `{ "localVersion": 1, "counts": false }`                  |
 
 Then start the node again. The release of the system is still told, because there is no switch for it. The load that the hub was told before stays there, and `history.db` stays on this machine until you delete it.
 
@@ -152,9 +156,10 @@ Then start the node again. The release of the system is still told, because ther
 - **`inventory`** is on too when it is left out. It is about the dated changes, both keeping them here and telling the hub. With `false` the hub is still told what is here now, as `tools` says, and it may hold the changes that it was told before. 0.2.0 doesn't know this key. It passes over it, and its `status` names it.
 - **`toolDirs`** names at most 8 more folders to look for tools in, each by its full path. `~` is not one. One that isn't right is passed over, and `fleet-node status` names it. See below.
 - **`repoDirs`** names at most 8 folders to look for git clones in, each by its full path. Without it, none is looked for. See below.
-- **`agentSetup`** is on when it is left out. The node then keeps which rule files, skills, commands, plugins and tool servers the agent programs `claude` and `codex` have, by name and hash and on this machine only. See below.
-- **`agentSessions`** is on when it is left out. The node then keeps how many sessions each agent program has, in which projects, and when the last one was active. It opens no session, and all of it stays on this machine. See below.
-- **`agentRunning`** is on when it is left out. The node then notes every 5 minutes which agent programs run, how many of each, since when, and in which folders. It keeps no word of what they were started with, and all of it stays on this machine. See below.
+- **`agentSetup`** is on when it is left out. The node then keeps which rule files, skills, commands, plugins and tool servers the agent programs `claude` and `codex` have, by name and hash. The names and hashes stay on this machine. See below.
+- **`agentSessions`** is on when it is left out. The node then keeps how many sessions each agent program has, in which projects, and when the last one was active. It opens no session. The hub is told no more than how many. See below.
+- **`agentRunning`** is on when it is left out. The node then notes every 5 minutes which agent programs run, how many of each, since when, and in which folders. It keeps no word of what they were started with. The hub is told no more than how many. See below.
+- **`counts`** is on when it is left out. The hub is then told how many there are of what is only kept here: git clones, what the agent programs have, their sessions, and how many run. Never which. See below. 0.4.0 doesn't know this key. It passes over it, and its `status` names it.
 - **`heal`** is the list of rules by which the machine mends itself. See below.
 - **A key that isn't known is passed over,** and `fleet-node status` names it. A file that isn't right turns all of this off, and `status` says why.
 - **No fault in it stops a sync, an order or an update.** A hub that doesn't know the history is asked again in an hour, and after any other fault the node waits a minute. A `history.db` that is broken is thrown away and made again. When it can't be used, no history is kept until the node starts again, and `status` says why.
@@ -206,6 +211,31 @@ With `--json`, each gives the same as JSON, with its times in milliseconds. The 
 - **It is apart from the history.** A fault in one of the two files costs nothing of the other. An `inventory.db` that is broken or over 64 MB is thrown away and made again, and the changes in it are lost.
 - **A version on trial keeps no inventory,** as with the history. An older version leaves the file alone, so after a step back a later one goes on with it.
 
+### How many there are, for the hub
+
+Git clones, what the agent programs are set up with, their sessions and which of them run are kept on this machine by name. **The hub is told only how many there are.** It is on unless you turn it off with `{ "localVersion": 1, "counts": false }` in `local.json`. Then start the node again.
+
+This is all of it, in the key `counts` of `POST v1/history`:
+
+```json
+{
+  "at": 1798000000000,
+  "rows": [
+    { "kind": "agent-skill", "agent": "claude", "items": 12, "total": null },
+    { "kind": "agent-sessions", "agent": "claude", "items": 3, "total": 41 },
+    { "kind": "repo", "agent": null, "items": 7, "total": null }
+  ]
+}
+```
+
+- **`at`** is when the node made it. A row says of which kind it is, and of which agent program: `claude`, `codex`, `gemini`, `opencode` or `aider`. For `repo`, the git clones, that is null.
+- **`items`** is how many things of that kind are here now. **`total`** is what they add up to where each is a number itself: for `agent-sessions` all sessions, where `items` is the number of folders that they are in, and for `agent-running` how many run. Else it is null. No number is over 1,000,000.
+- **Nothing else of them is told:** no name, no path, no hash, no version, no branch, no address of a remote, and not when a session was active.
+- **What is not here has no row,** and nor has what the node doesn't look at: git clones with no `repoDirs`, and the others with `agentSetup`, `agentSessions` or `agentRunning` off. With `"inventory": false` nothing is counted or told.
+- **When:** after each start, and then when a number is another than the hub was last told, once a minute at most. After a start they are those of the last look before it, until the node has looked again.
+- **A hub that kept them answers `"counts": "kept"`,** beside `upTo`. After any other good answer it is as with the changes: the node tells all the rest, tries the counts again in an hour, and `fleet-node status` says why they are not told. It also says so when they are turned off or can't be read.
+- **Turning it off takes nothing back.** The hub may hold the counts that it was told before.
+
 ### Git clones
 
 The node can also keep a list of the git clones on this machine: on which branch each is, and whether its commits are at its remote. **It is off until you name folders,** and then it is about what is in those only:
@@ -216,7 +246,7 @@ The node can also keep a list of the git clones on this machine: on which branch
 
 Start the node again after a change. `fleet-node inventory --kind repo` then shows each clone, and with `--json` all that is known of it.
 
-**Nothing of a clone ever leaves this machine:** no path, no branch, no remote, and not how many there are.
+**No path, no branch and no remote ever leaves this machine.** The hub is told how many clones there are, and no more, unless `"counts"` is `false`.
 
 **No `git` is run, and no file of your work is opened.** The config of a clone can name programs that `git` would run, also for no more than `git status`, and here that would happen unattended in every clone. So the node can't say whether a clone has changes that are not committed.
 
@@ -235,7 +265,7 @@ Start the node again after a change. `fleet-node inventory --kind repo` then sho
 
 The node keeps which rule files, skills, commands, subagents, plugins and tool servers two agent programs have, `claude` and `codex`, and when one of them changed. **It is on unless you turn it off** with `{ "localVersion": 1, "agentSetup": false }` in `local.json`. Then start the node again: these go from the list, and the changes of before stay in the file.
 
-**Only names and hashes are kept, and none of it ever leaves this machine.** What is in these files is read to work out the hash, and to find the names. It is not kept, and no message repeats it.
+**Only names and hashes are kept, and none of them ever leaves this machine.** The hub is told how many there are of each kind, unless `"counts"` is `false`. What is in these files is read to work out the hash, and to find the names. It is not kept, and no message repeats it.
 
 | Kind             | For `claude`                                                                             | For `codex`                                          | Its value   |
 | ---------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------- | ----------- |
@@ -262,7 +292,7 @@ The node keeps which rule files, skills, commands, subagents, plugins and tool s
 
 The node keeps in which projects `claude` and `codex` have sessions, how many, and when the last one was active. **It is on unless you turn it off** with `{ "localVersion": 1, "agentSessions": false }` in `local.json`. Then start the node again: these go from the list, and the changes of before stay in the file.
 
-**No session is ever opened, and none of this ever leaves this machine.** The file of a session holds a whole conversation. The node only asks the system for the names of folders and files, and for how large each file is and when it last changed.
+**No session is ever opened, and no name, size or time of one ever leaves this machine.** The hub is told how many there are, and in how many folders, unless `"counts"` is `false`. The file of a session holds a whole conversation. The node only asks the system for the names of folders and files, and for how large each file is and when it last changed.
 
 - **For `claude`** each folder in `.claude/projects` is one thing, such as `claude/-srv-shop`. The program makes that name from the path of the project, and the node keeps it as it is. The files `*.jsonl` right in that folder are counted, and nothing below it, such as the work of subagents.
 - **For `codex`** there is one thing for all projects, `codex/sessions`: the files `rollout-*.jsonl` in `.codex/sessions`, up to 3 folders down. To say which project one belongs to, it would have to be opened.
@@ -283,7 +313,7 @@ fleet-node running --json
 
 It knows `claude`, `codex`, `gemini`, `opencode` and `aider`, and shows only those of the user who asks. It needs no service and asks no hub. The node itself notes the same every 5 minutes. **It is on unless you turn it off** with `{ "localVersion": 1, "agentRunning": false }` in `local.json`. Then start the node again, and these go from the list. The command looks all the same.
 
-**No word that a program was started with is kept, shown or logged, and none of this ever leaves this machine.** Such a word can be a secret, like a key. Of each process only this is taken: which agent it is, its number, when it started, and its working folder.
+**No word that a program was started with is kept, shown or logged, and no folder or time ever leaves this machine.** The hub is told how many run of each, unless `"counts"` is `false`. Such a word can be a secret, like a key. Of each process only this is taken: which agent it is, its number, when it started, and its working folder.
 
 - **On Linux** it reads `/proc` and runs nothing. Of a command line it reads the first 4 kB at most, looks whether the first part or the script after `node`, `python`, `bash` and the like has the name of an agent, and drops the rest.
 - **On macOS** it runs `/bin/ps`, which gives the name of a program and not its script. So one that `node` or `python` runs is missed there, unless it gives itself its own name. The working folder is not known there.

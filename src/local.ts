@@ -19,6 +19,8 @@ export type Local = {
   readonly agentSessions: boolean
   /** Whether it is noted which of them run now. */
   readonly agentRunning: boolean
+  /** Whether the hub is told how many of these there are. Never which. */
+  readonly counts: boolean
   /** Folders in which tools are looked for as well. Only those that are right. */
   readonly toolDirs: ReadonlyArray<string>
   /** What is wrong with the others, each by its place. They turn nothing else off. */
@@ -31,6 +33,8 @@ export type Local = {
   /** Keys in the file that this version doesn't know: a newer one may, or the name is a mistake. */
   readonly unknown: ReadonlyArray<string>
 }
+/** What `counts` is when nobody says. */
+const COUNTS_UNLESS_SAID = true
 const NO_FILE: Local = {
   history: true,
   tools: true,
@@ -38,6 +42,7 @@ const NO_FILE: Local = {
   agentSetup: true,
   agentSessions: true,
   agentRunning: true,
+  counts: COUNTS_UNLESS_SAID,
   toolDirs: [],
   toolDirFaults: [],
   repoDirs: [],
@@ -53,6 +58,7 @@ const KEYS = [
   "agentSetup",
   "agentSessions",
   "agentRunning",
+  "counts",
   "toolDirs",
   "repoDirs",
   "heal",
@@ -89,6 +95,7 @@ export const localIn = (v: unknown): Either<Error, Local> => {
     agentSetup = true,
     agentSessions = true,
     agentRunning = true,
+    counts = COUNTS_UNLESS_SAID,
     toolDirs = [],
     repoDirs = [],
     heal = [],
@@ -98,13 +105,14 @@ export const localIn = (v: unknown): Either<Error, Local> => {
   if (typeof agentSetup !== "boolean") return Left(new Error("agentSetup must be true or false"))
   if (typeof agentSessions !== "boolean") return Left(new Error("agentSessions must be true or false"))
   if (typeof agentRunning !== "boolean") return Left(new Error("agentRunning must be true or false"))
+  if (typeof counts !== "boolean") return Left(new Error("counts must be true or false"))
   if (!Array.isArray(heal)) return Left(new Error("heal must be a list"))
   const unknown = Object.keys(v)
     .filter((k) => !KEYS.includes(k))
     // One that is no plain name could move a cursor, so it is not told.
     .map((k) => (PLAIN.test(k) ? k : "one that is no plain name"))
   return Right({
-    ...{ history, tools, inventory, agentSetup, agentSessions, agentRunning, heal, unknown },
+    ...{ history, tools, inventory, agentSetup, agentSessions, agentRunning, counts, heal, unknown },
     ...toolDirsIn(toolDirs),
     ...repoDirsIn(repoDirs),
   })

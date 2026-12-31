@@ -131,6 +131,7 @@ describe.each([
               agentSetup: { here: 0, why: null },
               agentSessions: { here: 0, why: null },
               agentRunning: { here: 0, why: null },
+              counts: { notTold: null },
               off: null,
               notTold: null,
             },

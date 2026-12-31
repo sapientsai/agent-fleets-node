@@ -294,6 +294,9 @@ const status = (places: Places, out: Out): number => {
           Option(s.inventory?.agentRunning),
           isOn((l) => l.agentRunning),
         ).forEach((line) => out(`running   ${line}`))
+        Option(s.inventory?.counts?.notTold).forEach((why) =>
+          out(`counts    how many there are of each is not told to the hub: ${why}`),
+        )
         healLines(s).forEach((line) => out(`heal      ${line}`))
       },
     )
