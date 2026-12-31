@@ -16,6 +16,7 @@ import { CLONE_LIMITS, type CloneLimits, lookForClones } from "./clones"
 import { loadConfig, type NodeConfig } from "./config"
 import {
   type Change,
+  type Counts,
   idIn,
   isHigh,
   MOST_AT_ONCE,
@@ -127,6 +128,8 @@ export type NodeStatus = Wire<{
     readonly agentSessions?: { readonly here: number; readonly why: string | null }
     /** How many of them ran at the last look, and the same. Nor this. */
     readonly agentRunning?: { readonly here: number; readonly why: string | null }
+    /** Why the hub is not told how many there are of each. 0.4.0 doesn't write it. */
+    readonly counts?: { readonly notTold: string | null }
   }
   readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
 }>
@@ -372,6 +375,15 @@ export const openNode = ({
     withInventory((i) => found.set(i.toTell(local.get().exists((l) => l.tools))))
     return found.get()
   }
+  /** The same for how many there are of what it is not told by name. */
+  const countsToTell = (): Option<Counts> => {
+    const found = Ref(None<Counts>())
+    local
+      .get()
+      .filter((l) => l.counts)
+      .forEach((l) => withInventory((i) => found.set(i.toCount(l, now()))))
+    return found.get()
+  }
   const beganAt = performance.now()
   /** What the machine has is true without a hub too, so a hub that is away delays the look and doesn't keep it off. */
   const lookAnyway = (): void => {
@@ -440,7 +452,7 @@ export const openNode = ({
     })
     return { noted, over }
   }
-  /** Which agent programs run now. Beside the other looks, since it is short, and no hub ever hears of it either. */
+  /** Which agent programs run now. Beside the other looks, since it is short. A hub hears only how many. */
   const noteRunning = (): void => {
     if (performance.now() - beganAt < limits.firstLookMs) return
     if (lookingAtRunning.get().isSome() || !mayLookAtRunning()) return
@@ -450,8 +462,8 @@ export const openNode = ({
     void Promise.all([noted, over]).then(() => lookingAtRunning.set(None()))
   }
   /**
-   * The same for git clones, then for what the agent programs are set up with, and then for their sessions. No hub ever hears of any of
-   * these. With no folder named, the first only takes out the clones of before.
+   * The same for git clones, then for what the agent programs are set up with, and then for their sessions. A hub hears only how many
+   * there are of each. With no folder named, the first only takes out the clones of before.
    */
   const lookHourly = (): void => {
     // On trial `local` is not read yet, so there is nothing to look for.
@@ -489,7 +501,7 @@ export const openNode = ({
             .map(({ name, state, failures, ranToday, lastRanAt }) => ({ name, state, failures, ranToday, lastRanAt })),
         ),
       )
-      telling.go(config, h, changesToTell)
+      telling.go(config, h, { changes: changesToTell, counts: countsToTell })
     })
   /** With no launcher there is nothing to be taken back to. With one, an `update.json` that can't be read says nothing. */
   const isOnTrial = (): boolean =>
@@ -907,6 +919,7 @@ export const openNode = ({
             runningFault,
             off,
             notTold,
+            countsNotTold,
           }) => ({
             inventory: {
               kept,
@@ -916,6 +929,15 @@ export const openNode = ({
               agentSetup: { here: setup, why: setupFault.orNull() },
               agentSessions: { here: sessions, why: sessionsFault.orNull() },
               agentRunning: { here: agentsRunning, why: runningFault.orNull() },
+              counts: {
+                notTold: local
+                  .get()
+                  .filter((l) => !l.counts)
+                  .map(() => "local.json turns it off")
+                  .orElse(() => countsNotTold)
+                  .orElse(telling.countsFault)
+                  .orNull(),
+              },
               off: off.orNull(),
               notTold: notTold.orElse(telling.changesFault).orNull(),
             },

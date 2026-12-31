@@ -11,6 +11,7 @@ import {
   batchChallenge,
   batchIn,
   changesIn,
+  countsIn,
   healIn,
   type HighAction,
   historyAnswerIn,
@@ -25,6 +26,8 @@ import {
   MOST_BATCH,
   MOST_BODY_BYTES,
   MOST_CHANGES,
+  MOST_COUNT,
+  MOST_COUNTS,
   MOST_RULES,
   MOST_SAMPLES,
   MOST_TAIL_BYTES,
@@ -74,6 +77,13 @@ const TOOL = { name: "node", version: "24.15.0" }
 const INVENTORY = { at: AT, osRelease: "Debian GNU/Linux 13 (trixie)", tools: [TOOL] }
 const RULE = { name: "web-is-up", state: "failing", failures: 2, ranToday: 1, lastRanAt: AT }
 const CHANGE = { at: AT, kind: "tool", name: "node", value: "24.15.0", there: true }
+const COUNTS = {
+  at: AT,
+  rows: [
+    { kind: "agent-sessions", agent: "claude", items: 3, total: 41 },
+    { kind: "repo", agent: null, items: 7, total: null },
+  ],
+} as const
 /** As a node of before the changes sends it. */
 const HISTORY = { historyVersion: 1, epoch: ID, samples: [], inventory: null, heal: null }
 const JOIN = { joinVersion: 1, token: SECRET, host: "box-a" }
@@ -611,6 +621,13 @@ describe("a history", () => {
     for (const bad of ["bad", 1, Array(MOST_CHANGES + 1).fill(CHANGE)])
       expect(why(historyRequestIn({ ...HISTORY, changes: bad }))).toBeNull()
   })
+  it("may tell its counts, and one without them is taken as it was before", () => {
+    const { counts, ...old } = historyRequestIn({ ...HISTORY, counts: COUNTS }).orThrow()
+    expect([counts, old]).toEqual([COUNTS, HISTORY])
+    expect("counts" in historyRequestIn(HISTORY).orThrow()).toBe(false)
+    expect(historyRequestIn({ ...HISTORY, counts: null }).orThrow().counts).toBeNull()
+    for (const bad of ["bad", 1, [], { at: AT }]) expect(why(historyRequestIn({ ...HISTORY, counts: bad }))).toBeNull()
+  })
   it("fits in one body when it is as long as it can be", () => {
     const [most, name] = [Number.MAX_SAFE_INTEGER, "a".repeat(63)]
     const shares = { cpu: 99.9, ram: 99.9, disk: 99.9, gpu: 99.9, vram: 99.9 }
@@ -622,6 +639,10 @@ describe("a history", () => {
       },
       heal: Array(MOST_RULES).fill({ name, state: "gave-up", failures: most, ranToday: most, lastRanAt: most }),
       changes: Array(MOST_CHANGES).fill({ at: most, kind: name, name, value: '"'.repeat(64), there: false }),
+      counts: {
+        at: most,
+        rows: Array(MOST_COUNTS).fill({ kind: name, agent: name, items: MOST_COUNT, total: MOST_COUNT }),
+      },
     }
     expect(longest.samples.every((s) => sampleIn(s).isRight())).toBe(true)
     expect([why(inventoryIn(longest.inventory)), why(healIn(longest.heal)), why(changesIn(longest.changes))]).toEqual([
@@ -629,6 +650,7 @@ describe("a history", () => {
       null,
       null,
     ])
+    expect(why(countsIn(longest.counts))).toBeNull()
     expect(Buffer.byteLength(JSON.stringify(longest))).toBeLessThan(MOST_BODY_BYTES)
   })
   it("answers with a whole number, and 0 for nothing", () => {
@@ -640,6 +662,12 @@ describe("a history", () => {
 
 describe("an answer to a history", () => {
   const ANSWERED = { historyVersion: 1, epoch: ID, upTo: 7 }
+  it("may say that the counts were kept, with or without the changes, and any other word is as none", () => {
+    for (const said of [{ counts: "kept" }, { changes: "kept", counts: "kept" }])
+      expect(historyAnswerIn({ ...ANSWERED, ...said }).orThrow()).toEqual({ ...ANSWERED, ...said })
+    for (const counts of ["later", "", null, true, 1, ["kept"], {}, undefined])
+      expect(Object.entries(historyAnswerIn({ ...ANSWERED, counts }).orThrow())).toEqual(Object.entries(ANSWERED))
+  })
   it("may say that the changes were kept, and any other word is as none", () => {
     expect(historyAnswerIn({ ...ANSWERED, changes: "kept" }).orThrow()).toEqual({ ...ANSWERED, changes: "kept" })
     for (const changes of ["later", "", null, true, 1, ["kept"], {}, undefined])
@@ -692,6 +720,56 @@ describe("what a machine has", () => {
   it("has no key that isn't known by the time it is kept, also in a tool", () => {
     const more = { ...INVENTORY, path: "/x", tools: [{ ...TOOL, path: "/x" }] }
     expect(inventoryIn(more).orThrow()).toEqual(INVENTORY)
+  })
+})
+
+describe("the counts of what a machine has", () => {
+  const [ROW] = COUNTS.rows
+  const fault = (more: object) => why(countsIn({ at: AT, rows: [ROW, { ...ROW, ...more }] }))
+  it("have a time and at most 64 rows, and may have none", () => {
+    expect(countsIn(COUNTS).orThrow()).toEqual(COUNTS)
+    expect(countsIn({ at: 0, rows: [] }).orThrow()).toEqual({ at: 0, rows: [] })
+    expect(why(countsIn({ at: AT, rows: Array(MOST_COUNTS).fill(ROW) }))).toBeNull()
+    for (const rows of [Array(MOST_COUNTS + 1).fill(ROW), null, {}, "x"])
+      expect(why(countsIn({ at: AT, rows }))).toBe("counts.rows must be a list of at most 64 rows")
+    for (const v of [null, "x", []]) expect(why(countsIn(v))).toBe("counts must be an object")
+    for (const at of [-1, 1.5, "1", null, 2 ** 53])
+      expect(why(countsIn({ ...COUNTS, at }))).toBe("counts.at must be a whole number, 0 or more")
+    for (const key of Object.keys(COUNTS))
+      expect(why(countsIn(without(COUNTS, key)))).toBe(`counts.${key} is not there`)
+    for (const key of Object.keys(ROW))
+      expect(why(countsIn({ at: AT, rows: [without(ROW, key)] }))).toBe(`counts.rows[0].${key} is not there`)
+  })
+  it("may be of a kind and an agent that isn't known, but only with plain names", () => {
+    expect(fault({ kind: "a-later-kind", agent: "another" })).toBeNull()
+    const must = "must be a name in small letters, digits and dashes"
+    for (const bad of ["", "Repo", "/srv/a", "a/b", "a b", "-a", "a\n", "a".repeat(64), 1]) {
+      expect(fault({ kind: bad })).toBe(`counts.rows[1].kind ${must}`)
+      expect(fault({ agent: bad })).toBe(`counts.rows[1].agent ${must}`)
+    }
+    expect([fault({ agent: null }), fault({ kind: null })]).toEqual([null, `counts.rows[1].kind ${must}`])
+  })
+  it("have whole numbers from 0 to a million", () => {
+    for (const good of [0, 1, MOST_COUNT]) expect(fault({ items: good, total: good })).toBeNull()
+    expect(fault({ total: null })).toBeNull()
+    for (const bad of [-1, 1.5, "1", MOST_COUNT + 1, Number.NaN, true])
+      for (const key of ["items", "total"])
+        expect(fault({ [key]: bad })).toBe(`counts.rows[1].${key} must be a whole number from 0 to 1000000`)
+    expect(fault({ items: null })).toContain("items must be")
+  })
+  it("have no key that isn't known by the time they are kept", () => {
+    const more = { at: AT, host: "x", rows: [{ ...ROW, name: "/srv/a" }] }
+    expect(countsIn(more).orThrow()).toEqual({ at: AT, rows: [ROW] })
+  })
+  it("never throw, and never repeat what was sent", () => {
+    fc.assert(fc.property(fc.anything(), (v) => void [countsIn(v), countsIn({ at: 1, rows: v }), fault({ items: v })]))
+    const mark = "SECRET-WORDS\n"
+    for (const v of [
+      mark,
+      { at: mark, rows: mark },
+      { at: 1, rows: [{ kind: mark, agent: mark, items: mark, total: mark }] },
+    ])
+      expect(String(why(countsIn(v)))).not.toContain("SECRET")
   })
 })
 

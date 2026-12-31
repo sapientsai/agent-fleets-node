@@ -51,6 +51,7 @@ vi.mock("../src/inventory", async (load) => {
       forgetRunning: () => call("forgetRunning", undefined),
       runs: () => call("runs", undefined),
       toTell: () => call("toTell", None()),
+      toCount: () => call("toCount", None()),
       state: () =>
         call("stateOfIt", {
           kept: 0,
@@ -66,6 +67,7 @@ vi.mock("../src/inventory", async (load) => {
           runningFault: None<string>(),
           off: None<string>(),
           notTold: None<string>(),
+          countsNotTold: None<string>(),
         }),
       close: () => call("closeIt", undefined),
     }
@@ -86,6 +88,7 @@ const OF_INVENTORY = [
   "sawRunning",
   "runs",
   "toTell",
+  "toCount",
   "stateOfIt",
   "closeIt",
 ]

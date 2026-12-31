@@ -1,5 +1,14 @@
 # Changelog
 
+## Not released yet
+
+**After the update the node tells the hub how many of some things are on its machine, unless you turn it off.** 0.4.0 told the hub nothing of these. They are numbers only: how many git clones, and for each agent program, such as `claude`, how many rule files, skills, commands, subagents, plugins, tool servers and sessions it has, and how many of it run. **No name, path, hash, version, branch, address or time of any of them leaves the machine.** `"counts": false` in `local.json` turns it off. `docs/node.md` shows all that is sent.
+
+- Added: `POST v1/history` has one more key, `counts`: when they were made, and one row for each kind and agent program. They are told after each start, and when a number is another. What the node doesn't look at has no row.
+- Added: a hub that kept the counts answers `"counts": "kept"`. One that doesn't know them passes over the key. The node then tells it all the rest, and tries the counts again in an hour.
+- Added: `fleet-node/contract` has `countsIn`, `Counts`, `CountRow`, `MOST_COUNTS` and `MOST_COUNT`, and `fleet-node/fixtures` has requests and answers with the key. Those without it are still good. In `HistoryBytes` each request now has `counts` too, null where there are none.
+- Added: `fleet-node status` says why the hub is not told of the counts: they are turned off or can't be read, or the hub doesn't take them.
+
 ## 0.4.0, 2026-12-30
 
 **After the update the node looks at your agent programs, such as `claude` and `codex`, unless you turn it off.** All of it stays on the machine: the hub is told none of it. `docs/node.md` says what is read.

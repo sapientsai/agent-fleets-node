@@ -24,6 +24,7 @@ describe("local.json", () => {
         agentSetup: true,
         agentSessions: true,
         agentRunning: true,
+        counts: true,
         toolDirs: [],
         toolDirFaults: [],
         repoDirs: [],
@@ -43,6 +44,7 @@ describe("local.json", () => {
         agentSetup: true,
         agentSessions: true,
         agentRunning: true,
+        counts: true,
         repoDirs: [],
         repoDirFaults: [],
         heal: [],
@@ -65,6 +67,7 @@ describe("local.json", () => {
         agentSetup: true,
         agentSessions: true,
         agentRunning: true,
+        counts: true,
         repoDirs: [],
         repoDirFaults: [],
         heal: [],
@@ -103,6 +106,7 @@ describe("local.json", () => {
       `{"localVersion":1,"inventory":0}`,
       "history, tools and inventory must be true or false",
     ],
+    ["counts that are a number", `{"localVersion":1,"counts":0}`, "counts must be true or false"],
     ["rules that are no list", `{"localVersion":1,"heal":{}}`, "heal must be a list"],
   ])("is refused with %s", (_, text, why) => {
     expect(loadLocal(written(text)).fold(String, () => "")).toBe(`Error: local.json can't be used: ${why}`)

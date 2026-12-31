@@ -2,7 +2,7 @@
 import { None, Option } from "functype"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import type { Change, HistoryRequest, Inventory, Sample } from "../src/contract"
+import type { Change, Counts, HistoryRequest, Inventory, Sample } from "../src/contract"
 import type { History } from "../src/history"
 import { openTelling, TELLING_LIMITS, type TellingLimits } from "../src/telling"
 import { CREDENTIAL, fakeHub, HOST_NAME } from "./fixture"
@@ -27,8 +27,9 @@ const world = async (count: number, limits: Partial<TellingLimits> = {}) => {
     after: (seq, most) => all.samples.filter((s) => s.seq > seq).slice(0, most),
   }
   /** What `inventory.db` would give. */
-  const kept: { changes: ReadonlyArray<Change> | null } = { changes: null }
+  const kept: { changes: ReadonlyArray<Change> | null; counts: Counts | null } = { changes: null, counts: null }
   const changes = () => Option(kept.changes)
+  const counts = () => Option(kept.counts)
   const warn = vi.fn<(text: string) => void>()
   const t = openTelling({ ...TELLING_LIMITS, ...limits }, warn)
   opened.push(t)
@@ -39,7 +40,7 @@ const world = async (count: number, limits: Partial<TellingLimits> = {}) => {
   const go = async (laterMs = 0, to = config) => {
     clock.now += laterMs
     const before = hub.histories.length
-    t.go(to, history, changes)
+    t.go(to, history, { changes, counts })
     await t.settled()
     return hub.histories.slice(before)
   }
@@ -51,6 +52,12 @@ afterEach(async () => {
   await Promise.all(opened.splice(0).map((t) => t.close()))
 })
 const MINUTE = 60_000
+const NOTHING = { changes: () => None<ReadonlyArray<Change>>(), counts: () => None<Counts>() }
+/** As they are at a time, with so many clones. */
+const counted = (at: number, items: number): Counts => ({
+  at,
+  rows: [{ kind: "repo", agent: null, items, total: null }],
+})
 
 describe("telling the hub the history", () => {
   it("first asks how far the hub is, and then sends 500 at a time until it has all", async () => {
@@ -64,6 +71,7 @@ describe("telling the hub the history", () => {
       inventory: null,
       heal: null,
       changes: null,
+      counts: null,
     })
     expect([seqs(said[1])?.[0], seqs(said[2])?.[0], seqs(said[3])?.at(-1)]).toEqual([1, 501, 1100])
     expect(w.hub.histories.every((r) => r.epoch === EPOCH)).toBe(true)
@@ -262,6 +270,80 @@ describe("telling the hub the history", () => {
     w.kept.changes = [change(1)]
     expect((await w.go(MINUTE)).map((r) => r.changes)).toEqual([[change(1)]])
   })
+  it("tells the counts after a start and when they differ, and that they were made anew is no difference", async () => {
+    const w = await world(1)
+    w.kept.counts = counted(1, 3)
+    expect((await w.go()).map((r) => [r.samples.length, r.counts])).toEqual([
+      [0, counted(1, 3)],
+      [1, null],
+    ])
+    w.kept.counts = counted(2, 3)
+    expect(await w.go(MINUTE)).toEqual([])
+    w.kept.counts = counted(3, 4)
+    expect(await w.go(MINUTE - 1)).toEqual([])
+    expect((await w.go(1)).map((r) => [seqs(r), r.counts, r.changes])).toEqual([[[], counted(3, 4), null]])
+    // That nothing is left is told too.
+    w.kept.counts = { at: 4, rows: [] }
+    expect((await w.go(MINUTE)).map((r) => r.counts)).toEqual([{ at: 4, rows: [] }])
+    expect(await w.go(MINUTE)).toEqual([])
+    expect([w.warn.mock.calls, w.t.countsFault().isNone()]).toEqual([[], true])
+  })
+  it("tells the counts again when the request failed, when the hub went back, and to another hub", async () => {
+    const w = await world(5)
+    w.kept.counts = counted(1, 3)
+    w.hub.onHistory = () => 500
+    await w.go()
+    w.hub.onHistory = null
+    expect((await w.go(MINUTE)).map((r) => r.counts)).toEqual([counted(1, 3), null])
+    w.all.samples.push(sample(6))
+    w.hub.keptUpTo.set(EPOCH, 2)
+    w.hub.onHistory = () => ({ historyVersion: 1, epoch: EPOCH, upTo: 2 })
+    expect((await w.go(MINUTE)).map((r) => r.counts)).toEqual([null])
+    w.hub.onHistory = null
+    expect((await w.go(MINUTE)).map((r) => r.counts)).toEqual([counted(1, 3)])
+    const other = { ...w.config, credential: "d5".repeat(32) }
+    expect((await w.go(1, other)).map((r) => r.counts)).toEqual([counted(1, 3)])
+  })
+  it("tells a hub that keeps the changes and not the counts all the rest, and the counts again in an hour", async () => {
+    const w = await world(0, { tellMs: 0 })
+    const HOUR = 60 * MINUTE
+    w.kept.changes = [change(1)]
+    w.kept.counts = counted(1, 3)
+    w.hub.takesCounts = false
+    const told = async (laterMs: number) => (await w.go(laterMs)).map((r) => [r.changes, r.counts])
+    expect(await told(0)).toEqual([[[change(1)], counted(1, 3)]])
+    expect([w.t.changesFault().isNone(), w.t.countsFault().orNull()]).toEqual([true, "the hub doesn't take the counts"])
+    w.kept.changes = [change(1), change(2)]
+    w.kept.counts = counted(2, 4)
+    expect(await told(HOUR - 1)).toEqual([[[change(1), change(2)], null]])
+    expect(await told(1)).toEqual([[null, counted(2, 4)]])
+    w.hub.takesCounts = true
+    expect(await told(HOUR - 1)).toEqual([])
+    expect(await told(1)).toEqual([[null, counted(2, 4)]])
+    expect(await told(2 * HOUR)).toEqual([])
+    expect(w.t.countsFault().isNone()).toBe(true)
+    expect(w.warn.mock.calls).toEqual([
+      ["the counts of what this machine has were not told: the hub doesn't take the counts"],
+    ])
+    // And the other way round.
+    w.hub.takesChanges = false
+    w.kept.changes = [change(3)]
+    w.kept.counts = counted(3, 5)
+    expect(await told(1)).toEqual([[[change(3)], counted(3, 5)]])
+    expect([w.t.changesFault().isSome(), w.t.countsFault().isNone()]).toEqual([true, true])
+    w.kept.counts = counted(4, 6)
+    expect(await told(1)).toEqual([[null, counted(4, 6)]])
+  })
+  it("tells the counts at once to another hub than the one that didn't take them", async () => {
+    const w = await world(0)
+    w.kept.counts = counted(1, 3)
+    w.hub.takesCounts = false
+    await w.go()
+    w.hub.onHistory = () => 500
+    const other = { ...w.config, credential: "d5".repeat(32) }
+    expect((await w.go(1, other)).map((r) => r.counts)).toEqual([counted(1, 3)])
+    expect(w.t.countsFault().isNone()).toBe(true)
+  })
   it("starts again with another hub or another credential", async () => {
     const w = await world(3)
     await w.go()
@@ -271,12 +353,12 @@ describe("telling the hub the history", () => {
   it("has one request at a time, and a stop ends it without a word", async () => {
     const w = await world(3)
     w.hub.onHistory = () => null
-    w.t.go(w.config, w.history, () => None())
+    w.t.go(w.config, w.history, NOTHING)
     await vi.waitFor(() => expect(w.hub.histories).toHaveLength(1))
     vi.mocked(performance.now).mockReturnValue(1e12)
-    w.t.go(w.config, w.history, () => None())
+    w.t.go(w.config, w.history, NOTHING)
     await w.t.close()
-    w.t.go(w.config, w.history, () => None())
+    w.t.go(w.config, w.history, NOTHING)
     await w.t.settled()
     expect(w.hub.histories).toHaveLength(1)
     expect([w.warn.mock.calls.length, w.t.fault().isNone()]).toEqual([0, true])

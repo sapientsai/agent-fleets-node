@@ -15,7 +15,7 @@ import { localIn } from "../src/local"
 import { LIMITS, type NodeStatus, statusPath } from "../src/node"
 import { pointerPath } from "../src/pointer"
 import { byAgent, lookAtRunning, type Running, RUNNING_LIMITS, type RunningLook } from "../src/running"
-import { call, callWith, jobOrder, places, put, tempHome } from "./fixture"
+import { besidesCounts, call, callWith, jobOrder, places, put, tempHome } from "./fixture"
 import { node, someSyncs, until } from "./home"
 
 const fs = vi.hoisted(() => ({
@@ -554,7 +554,7 @@ const nodeOn = (proc: string, more: object = {}, launcher = None<number>()) =>
 const looked = (proc: string) => fs.opened.filter((path) => path.startsWith(proc)).length
 
 describe("a node that notes which agents run", () => {
-  it("does so with no word in local.json, keeps no argument, and tells the hub nothing of it", async () => {
+  it("does so with no word in local.json, keeps no argument, and tells the hub no more of it than how many", async () => {
     const w = await nodeOn(procWith(BUSY))
     const logged: Array<unknown> = []
     const spies = (["log", "error", "warn", "info"] as const).map((k) =>
@@ -571,7 +571,8 @@ describe("a node that notes which agents run", () => {
     await again.close()
     ;[spy, ...spies].forEach((s) => s.mockRestore())
     const told = JSON.stringify([w.hub.histories, w.hub.seen])
-    for (const no of [RUNNING, "claude", "codex", "/srv/", SECRET]) expect(told).not.toContain(no)
+    for (const no of ["/srv/", SECRET]) expect(told).not.toContain(no)
+    for (const no of [RUNNING, "claude", "codex"]) expect(besidesCounts(w.hub)).not.toContain(no)
     const said = await call(w.p, "status")
     expect(said.out).toMatch(/^running {3}agent programs that ran at the last look: 3$/m)
     const files = ["inventory.db", "inventory.db-wal"].map((f) => join(w.p.data, f)).filter((f) => existsSync(f))
