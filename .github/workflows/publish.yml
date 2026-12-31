@@ -8,7 +8,8 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The wait for npm at the end can take 45 of these.
+    timeout-minutes: 75
     permissions:
       contents: write
       id-token: write # npm trusted publishing, so there is no token to keep
@@ -37,14 +38,34 @@ jobs:
             *-*) echo "tag=next" ;;
             *) echo "tag=latest" ;;
           esac >> "$GITHUB_OUTPUT"
+      # So this job can be run again after it failed, and never publishes twice.
+      # The same commit gives the same file. Another file under this version is a fault, so it stops here.
+      - name: See if npm has this version already
+        id: registry
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          answer="$RUNNER_TEMP/published.json"
+          built="$(npm pack --dry-run --json | node -p 'JSON.parse(fs.readFileSync(0, "utf8"))[0].integrity')"
+          code="$(curl -sSL --retry 3 --max-time 30 -o "$answer" -w '%{http_code}' "https://registry.npmjs.org/fleet-node/$version")"
+          case "$code" in
+            404) echo "npm does not have $version yet"; echo "has=no" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            200) ;;
+            *) echo "npm answered $code when asked for $version, so nothing is published"; exit 1 ;;
+          esac
+          published="$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).dist.integrity' "$answer")"
+          [ "$published" = "$built" ] || { echo "npm has another file as $version, so nothing is published: npm has $published, this build is $built"; exit 1; }
+          echo "npm has this build as $version already, so it is not published again"
+          echo "has=yes" >> "$GITHUB_OUTPUT"
       - run: npm publish --provenance --access public --tag "${{ steps.npm.outputs.tag }}"
+        if: steps.registry.outputs.has == 'no'
       # npm lists a version before its file is there, so a publish that went well is no proof.
-      # It can take more than 5 minutes.
+      # It took 20 minutes once.
       - name: Check that the published file can be downloaded
         run: |
           url="https://registry.npmjs.org/fleet-node/-/fleet-node-${GITHUB_REF_NAME#v}.tgz"
-          for i in $(seq 80); do curl -fsIL "$url" > /dev/null && exit 0; sleep 15; done
-          echo "not there after 20 minutes: $url"; exit 1
+          for i in $(seq 180); do curl -fsIL --max-time 10 "$url" > /dev/null && exit 0; sleep 15; done
+          echo "not there after 45 minutes: $url"
+          echo "${GITHUB_REF_NAME#v} is published, so do not cut another version: run this job again"; exit 1
       - uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
