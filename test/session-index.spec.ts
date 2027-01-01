@@ -110,10 +110,12 @@ const TWO: Files = {
 describe("a look into the sessions", () => {
   it("keeps one row for each, with an id from the name when no line gives one", async () => {
     const w = world(TWO)
-    expect(await w.look()).toEqual({ files: 2, indexed: 2, tooLong: 0, broken: 0, why: null, isMore: false })
+    expect(await w.look()).toEqual({
+      ...{ files: 2, indexed: 2, helpers: 0, alone: 0, letGo: 0, tooLong: 0, broken: 0, why: null, isMore: false },
+    })
     expect(w.rows()).toEqual([
       {
-        ...{ agent: "claude", id: "one", folder: "/srv/shop/web", branch: "main", clone: null },
+        ...{ agent: "claude", id: "one", folder: "/srv/shop/web", branch: "main", clone: null, helpers: 0 },
         ...{ startedAt: Date.parse(at(1)), lastAt: Date.parse(at(2)), asked: 1, last: "said", startedBy: "person" },
         tokens: [
           {
@@ -126,7 +128,7 @@ describe("a look into the sessions", () => {
         ...{ tooLong: 0, broken: 0 },
       },
       {
-        ...{ agent: "codex", id: CODEX, folder: "/srv/other", branch: null, clone: null },
+        ...{ agent: "codex", id: CODEX, folder: "/srv/other", branch: null, clone: null, helpers: 0 },
         ...{ startedAt: Date.parse(at(0)), lastAt: Date.parse(at(1)), asked: 0, last: "said", startedBy: "program" },
         ...{ tokens: [], tooLong: 0, broken: 0 },
       },
@@ -158,7 +160,11 @@ describe("a look into the sessions", () => {
   it("takes the files that the count takes, and no others", async () => {
     const w = world({
       ...TWO,
-      ...{ [`${P}/one/subagents/agent-1.jsonl`]: typed("x", 1), ".claude/projects/loose.jsonl": typed("x", 1) },
+      ...{
+        [`${P}/one/agent-1.jsonl`]: typed("x", 1),
+        [`${P}/one/subagents/notes.jsonl`]: typed("x", 1),
+        ".claude/projects/loose.jsonl": typed("x", 1),
+      },
       ...{ [`${DAY}/other.jsonl`]: codexLines, [`${P}/notes.txt`]: "x", "elsewhere.jsonl": typed("x", 1) },
     })
     symlinkSync(join(w.home, "elsewhere.jsonl"), join(w.home, `${P}/link.jsonl`))
@@ -271,12 +277,210 @@ describe("the next look", () => {
     await w.look()
     w.store.close()
     const db = new DatabaseSync(dbPath(w.p, "sessions.db"))
-    db.exec("UPDATE session SET reader = 0, asked = 77")
+    db.exec("UPDATE file SET reader = 0, asked = 77")
     db.close()
     const store = openSessions(w.p, w.warn).orThrow()
     await w.look({}, { store })
     expect(w.row("one")).toMatchObject({ asked: 1 })
     store.close()
+  })
+})
+
+/** A helper's lines. Each reply has as many tokens as is said. */
+const reply = (id: string, output: number, model = "model-a", session = "one"): string =>
+  json({
+    ...{ ...LINE, type: "assistant", sessionId: session, timestamp: at(3), isSidechain: true },
+    message: {
+      id,
+      model,
+      content: [{ type: "text", text: SECRET }],
+      usage: { input_tokens: 1, output_tokens: output },
+    },
+  })
+const out = (row?: { readonly tokens: ReadonlyArray<{ readonly output: number }> }) =>
+  row?.tokens.map((t) => t.output).reduce((a, b) => a + b, 0)
+const HELPERS = `${P}/one/subagents`
+/** The first line of a session of codex, and one reply. */
+const codexOf = (id: string, meta: object, output: number, name = `r-${id}`): Files => ({
+  [`${DAY}/rollout-2026-01-02T03-04-05-${id}.jsonl`]: [
+    { type: "session_meta", timestamp: at(0), payload: { id, cwd: "/srv/shop", source: "cli", ...meta } },
+    {
+      ...{ type: "token_usage_record", timestamp: at(1) },
+      payload: { response_id: name, model: "model-c", usage: { input_tokens: 1, output_tokens: output } },
+    },
+  ]
+    .map(json)
+    .join(""),
+})
+
+describe("a helper with a file of its own", () => {
+  it("adds its tokens to its session, and changes nothing else of it", async () => {
+    const w = world(TWO)
+    await w.look()
+    const before = w.row("one")!
+    write(w.home, {
+      [`${HELPERS}/agent-1.jsonl`]: typed("one", 50) + reply("h-1", 100) + reply("h-2", 7, "model-b"),
+      [`${HELPERS}/more/run/agent-2.jsonl`]: reply("h-3", 1000, "model-b"),
+    })
+    expect(await w.look()).toMatchObject({ files: 4, indexed: 4, helpers: 2, alone: 0, why: null })
+    const tokens = { input: 2, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWrite: 0 }
+    expect(w.rows()).toHaveLength(2)
+    expect(w.row("one")).toEqual({
+      ...{ ...before, helpers: 2 },
+      tokens: [
+        { model: "model-a", ...tokens, output: 110 },
+        { model: "model-b", ...tokens, output: 1007 },
+      ],
+    })
+    // Nor is anything else of it kept in the file.
+    const db = new DatabaseSync(dbPath(w.p, "sessions.db"), { readOnly: true })
+    const kept = "SELECT folder, branch, startedAt, lastAt, asked, last, startedBy FROM file WHERE isHelper = 1"
+    const nothing = { folder: null, branch: null, startedAt: null, lastAt: null, asked: 0, last: null, startedBy: null }
+    expect(db.prepare(kept).all()).toEqual([nothing, nothing])
+    db.close()
+    // It grew, and then it went away.
+    appendFileSync(join(w.home, `${HELPERS}/agent-1.jsonl`), reply("h-4", 20_000))
+    await w.look()
+    expect(out(w.row("one"))).toBe(21_117)
+    rmSync(join(w.home, HELPERS), { recursive: true })
+    expect(await w.look()).toMatchObject({ files: 2, helpers: 0 })
+    expect(w.row("one")).toEqual(before)
+    w.store.close()
+  })
+  it("is opened by the same rules as a session", async () => {
+    const w = world({ ...TWO, [`${HELPERS}/agent-1.jsonl`]: reply("h-1", 1), "away/agent-2.jsonl": reply("h-2", 1) })
+    symlinkSync(join(w.home, "away/agent-2.jsonl"), join(w.home, `${HELPERS}/agent-2.jsonl`))
+    symlinkSync(join(w.home, "away"), join(w.home, `${HELPERS}/more`))
+    mkdirSync(join(w.home, `${P}/two`))
+    symlinkSync(join(w.home, "away"), join(w.home, `${P}/two/subagents`))
+    const openFile = (async (path: string, flags: number) => {
+      if (path.endsWith("agent-1.jsonl")) renameSync(join(w.home, "away/agent-2.jsonl"), path)
+      return open(path, flags)
+    }) as unknown as typeof open
+    const why = "a session can't be read: it is another file now"
+    expect(await w.look({}, { openFile })).toMatchObject({ files: 3, indexed: 2, helpers: 0, why })
+    w.store.close()
+  })
+  it("is counted and added to nobody when its session isn't here", async () => {
+    const w = world({ [`${P}/one.jsonl`]: said("one", 2), [`${P}/gone/subagents/agent-1.jsonl`]: reply("h-1", 100) })
+    expect(await w.look()).toMatchObject({ files: 2, indexed: 2, helpers: 1, alone: 1 })
+    expect(w.rows()).toMatchObject([{ id: "one", helpers: 0, tokens: [{ output: 10 }] }])
+    w.store.close()
+  })
+  it("can be a session file of codex, also one that helps a helper", async () => {
+    const [a, b, c, d] = ["a", "b", "c", "d"].map((x) => CODEX.replace(/c$/, x)) as [string, string, string, string]
+    const w = world({
+      ...{ ...codexOf(a, {}, 1), ...codexOf(b, { thread_source: "subagent", parent_thread_id: a }, 20) },
+      ...codexOf(c, { thread_source: "subagent", parent_thread_id: b }, 300),
+      ...codexOf(d, { source: { subagent: "review" } }, 4000),
+    })
+    expect(await w.look()).toMatchObject({ files: 4, indexed: 4, helpers: 3, alone: 1 })
+    expect(w.rows()).toMatchObject([{ id: a, helpers: 2, asked: 0, last: null, startedBy: "person" }])
+    expect(out(w.row(a))).toBe(321)
+    w.store.close()
+  })
+  it("is held to a limit, and the newest are kept", async () => {
+    const w = world({
+      ...TWO,
+      [`${HELPERS}/agent-1.jsonl`]: reply("h-1", 1),
+      [`${HELPERS}/agent-2.jsonl`]: reply("h-2", 20),
+    })
+    for (const [i, s] of [2000, 3000].entries()) utimesSync(join(w.home, `${HELPERS}/agent-${i + 1}.jsonl`), s, s)
+    const why = "there are over 1 helpers, and the newest of them are kept"
+    expect(await w.look({ helpers: 1 })).toMatchObject({ files: 4, indexed: 3, helpers: 1, why })
+    expect(out(w.row("one"))).toBe(30)
+    w.store.close()
+  })
+})
+
+describe("a reply that stands in more than one file", () => {
+  const ONE = reply("m-1", 1) + reply("m-2", 20)
+  const pathOf = (w: { readonly home: string }, id: string) => join(w.home, `${P}/${id}.jsonl`)
+  /** Each is made a moment after the one before it. */
+  const made = async (files: ReadonlyArray<readonly [string, string]>) => {
+    const w = world({})
+    for (const [id, text] of files) {
+      write(w.home, { [`${P}/${id}.jsonl`]: text })
+      await wait(15)
+    }
+    return w
+  }
+  const of = (id: string, text: string): string => text.replaceAll('"sessionId":"one"', `"sessionId":"${id}"`)
+  const outs = (w: ReturnType<typeof world>) => ["one", "two", "three"].map((id) => out(w.row(id)))
+  const COPIES = [
+    ["one", ONE + reply("m-3", 300)],
+    ["two", of("two", ONE + reply("m-4", 4000))],
+    ["three", of("three", ONE + reply("m-4", 4000) + reply("m-5", 50_000))],
+  ] as const
+
+  it("counts in the file that was made first, whichever is read first", async () => {
+    const w = await made(COPIES)
+    // The newest is read first, so each older one takes its replies from the one before.
+    expect(await w.look()).toMatchObject({ indexed: 3, isMore: false, why: null })
+    expect(outs(w)).toEqual([321, 4000, 50_000])
+    expect(await w.look()).toMatchObject({ indexed: 3 })
+    expect(w.names()).toEqual([])
+    w.store.close()
+    const other = await made(COPIES)
+    for (const [i, id] of ["three", "two", "one"].entries()) utimesSync(pathOf(other, id), 4e9 + i, 4e9 + i)
+    await other.look()
+    expect(other.names()).toHaveLength(3)
+    expect(outs(other)).toEqual([321, 4000, 50_000])
+    other.store.close()
+  })
+  it("counts once also when each look reads only a little", async () => {
+    const w = await made(COPIES)
+    let looks = 0
+    while ((await w.look({ bytes: 1, block: 50 })).isMore) expect(looks++).toBeLessThan(50)
+    expect(looks).toBeGreaterThan(5)
+    expect(outs(w)).toEqual([321, 4000, 50_000])
+    w.store.close()
+  })
+  it("counts in the next one when the first is gone or was written anew", async () => {
+    const w = await made(COPIES)
+    await w.look()
+    writeFileSync(pathOf(w, "one"), reply("m-9", 7) + " ".repeat(2000))
+    await w.look()
+    expect(outs(w)).toEqual([7, 4021, 50_000])
+    unlinkSync(pathOf(w, "two"))
+    await w.look()
+    expect(outs(w)).toEqual([7, undefined, 54_021])
+    w.store.close()
+  })
+  it("counts once in the same file, also far apart and after another look", async () => {
+    const many = Array.from({ length: 9 }, (_, i) => reply(`n-${i}`, 1)).join("")
+    const w = await made([["one", ONE + many + reply("m-1", 1)]])
+    await w.look()
+    expect(out(w.row("one"))).toBe(30)
+    appendFileSync(pathOf(w, "one"), reply("m-2", 20) + reply("m-6", 100))
+    await w.look()
+    expect(out(w.row("one"))).toBe(130)
+    w.store.close()
+  })
+  it("counts once for a helper, and for codex, and is another for each program", async () => {
+    const [a, b] = [CODEX.replace(/c$/, "a"), CODEX.replace(/c$/, "b")]
+    const w = world({ [`${P}/one.jsonl`]: ONE, ...codexOf(a, {}, 500, "m-1") })
+    await wait(15)
+    write(w.home, { [`${HELPERS}/agent-1.jsonl`]: ONE, ...codexOf(b, { forked_from_id: a }, 500, "m-1") })
+    await w.look()
+    expect([out(w.row("one")), out(w.row(a)), out(w.row(b))]).toEqual([21, 500, 0])
+    w.store.close()
+  })
+  it("is let go with the files that changed longest ago when there are too many, and then counts again", async () => {
+    const w = await made([COPIES[0]])
+    utimesSync(pathOf(w, "one"), 1000, 1000)
+    write(w.home, { [`${P}/other.jsonl`]: of("other", reply("o-1", 5)) })
+    expect(await w.look({ replies: 3 })).toMatchObject({ letGo: 1, indexed: 2, why: null })
+    await wait(15)
+    write(w.home, { [`${P}/two.jsonl`]: COPIES[1][1] })
+    await w.look()
+    expect(outs(w).slice(0, 2)).toEqual([321, 4021])
+    const rows = new DatabaseSync(dbPath(w.p, "sessions.db"), { readOnly: true })
+    expect(rows.prepare("SELECT sum(replies) AS n, (SELECT count(*) FROM reply) AS held FROM file").get()).toEqual({
+      ...{ n: 4, held: 4 },
+    })
+    rows.close()
+    w.store.close()
   })
 })
 
@@ -334,7 +538,7 @@ describe("the limits", () => {
     utimesSync(join(w.home, `${P}/two.jsonl`), 3000, 3000)
     utimesSync(join(w.home, `${P}/one.jsonl`), 2000, 2000)
     utimesSync(join(w.home, codexFile), 1000, 1000)
-    expect(await w.look({ bytes: 1 })).toEqual({ files: 3, indexed: 1, tooLong: 0, broken: 0, why: SOON, isMore: true })
+    expect(await w.look({ bytes: 1 })).toMatchObject({ files: 3, indexed: 1, why: SOON, isMore: true })
     expect(w.rows().map((r) => r.id)).toEqual(["two"])
     await w.look({ bytes: 1 })
     expect(w.names()).toEqual([`${P}/one.jsonl`])
@@ -428,6 +632,10 @@ describe("the limits", () => {
 })
 
 const ON = { sessionIndex: true }
+const WITH_HELPERS: Files = {
+  [`${HELPERS}/agent-1.jsonl`]: reply("h-1", 100),
+  [`${P}/gone/subagents/agent-2.jsonl`]: reply("h-2", 7),
+}
 const statusIn = (p: Places) => JSON.parse(readFileSync(statusPath(p), "utf8")) as NodeStatus
 const dbIn = (p: Places): string => dbPath(p, "sessions.db")
 const RECENT: Files = Object.fromEntries(Object.entries(TWO))
@@ -455,7 +663,7 @@ describe("the node", () => {
       expect(statusIn(w.p).sessionIndex).toMatchObject({ files: 3, indexed: 3, broken: 1, why: null }),
     )
     expect((await call(w.p, "status")).out).toContain(
-      "index     on, sessions read: 3 of 3, lines passed over: 0 too long and 1 no good",
+      "index     on, files read: 3 of 3, lines passed over: 0 too long and 1 no good",
     )
     const shown = await call(w.p, "sessions")
     expect(shown.code).toBe(0)
@@ -465,6 +673,16 @@ describe("the node", () => {
     const all = JSON.parse((await call(w.p, "sessions", "--json")).out) as { readonly sessions: ReadonlyArray<object> }
     expect(all).toMatchObject({ sessionsVersion: 1, all: 3, sessions: [{ id: "one" }, { id: CODEX }, { id: "bad" }] })
     expect(JSON.stringify(all)).not.toContain(SECRET)
+    await n.close()
+  })
+  it("shows how many helpers there are, and which have no session", async () => {
+    const w = await node({ ...RECENT, ...WITH_HELPERS }, ON)
+    const n = w.open({ indexMs: 0 })
+    await until(n, () => expect(statusIn(w.p).sessionIndex).toMatchObject({ files: 4, indexed: 4 }))
+    expect((await call(w.p, "status")).out).toContain(
+      "index     on, files read: 4 of 4, 2 of helpers, 1 of these with no session here\n",
+    )
+    expect((await call(w.p, "sessions")).out).toMatch(/1 request +1 helper +the agent spoke last +110 tokens out/)
     await n.close()
   })
   it("takes the index away once it is turned off", async () => {
@@ -518,7 +736,7 @@ describe("the node", () => {
   })
   it("sends the same requests with the index on and off", async () => {
     const sent = async (more: object) => {
-      const w = await node(RECENT, more)
+      const w = await node({ ...RECENT, ...WITH_HELPERS }, more)
       const n = openNode({
         ...{ places: w.p, systemDirs: [], processes: noProcesses(), now: () => NOW },
         read: (host) => Promise.resolve({ ...reading(host), at: NOW }),

@@ -203,9 +203,12 @@ const indexLine = (local: Option<Local>, { sessionIndex }: Partial<NodeStatus>):
   if (local.exists((l) => l.sessionIndex && !isIndexed(l))) return "off: it needs inventory and agentSessions"
   if (!local.exists(isIndexed)) return "off: no session is opened"
   if (sessionIndex === undefined) return "on, and none is read yet"
-  const { files, indexed, tooLong, broken, why } = sessionIndex
+  const { files, indexed, helpers, alone, letGo, tooLong, broken, why } = sessionIndex
   const over = tooLong + broken > 0 ? `, lines passed over: ${tooLong} too long and ${broken} no good` : ""
-  const read = `on, sessions read: ${indexed} of ${files}${over}`
+  const ofHelpers = helpers > 0 ? `, ${helpers} of helpers` : ""
+  const noSession = alone > 0 ? `, ${alone} of these with no session here` : ""
+  const old = letGo > 0 ? `, too old to know a copy of: ${letGo}` : ""
+  const read = `on, files read: ${indexed} of ${files}${ofHelpers}${noSession}${old}${over}`
   return Option(why).fold(
     () => read,
     (w) => `${read}. Not all is read: ${w}`,
@@ -502,6 +505,7 @@ const sessionRow = (s: Session): ReadonlyArray<string> => [
     (by) => `by a ${by}`,
   ),
   s.asked === 1 ? "1 request" : `${s.asked} requests`,
+  s.helpers === 0 ? "" : s.helpers === 1 ? "1 helper" : `${s.helpers} helpers`,
   Option(s.last).fold(
     () => "",
     (who) => SAYS[who],

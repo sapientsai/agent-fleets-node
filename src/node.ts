@@ -142,12 +142,16 @@ export type NodeStatus = Wire<{
   }
   readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
   /**
-   * How many session files there are, how many of them were read, how many of their lines were passed over, and why the last look could
-   * not finish. Not there unless the owner turned it on. 0.5.1 doesn't know it.
+   * How many files of sessions and their helpers there are, and how many of them were read. Of these: how many are helpers, how many
+   * helpers have no session here, and in how many a reply is no longer known again. Then how many lines were passed over, and why the
+   * last look could not finish. Not there unless the owner turned it on. 0.5.1 doesn't know it.
    */
   readonly sessionIndex?: {
     readonly files: number
     readonly indexed: number
+    readonly helpers: number
+    readonly alone: number
+    readonly letGo: number
     readonly tooLong: number
     readonly broken: number
     readonly why: string | null

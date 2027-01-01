@@ -21,6 +21,8 @@ export const SESSION_LIMITS: SessionLimits = { folders: 2000, files: 50_000, ms:
 export const SESSION_AGENTS: ReadonlyArray<string> = ["claude", "codex"]
 /** Year, month and day. */
 const MOST_DEPTH = 3
+/** How far down the helpers of a session can be in their folder. */
+const HELPER_DEPTH = 3
 
 type Tally = { readonly count: number; readonly bytes: number; readonly firstAt: number; readonly lastAt: number }
 const NONE: Tally = { count: 0, bytes: 0, firstAt: Infinity, lastAt: 0 }
@@ -35,7 +37,13 @@ export type SessionLook = {
 }
 
 /** A file that was counted, and which program's it is. */
-export type SessionFile = { readonly agent: string; readonly path: string; readonly stats: Stats }
+export type SessionFile = {
+  readonly agent: string
+  readonly path: string
+  readonly stats: Stats
+  /** Only for a helper that `claude` started: the path of the session that it helps. Such a file is never counted. */
+  readonly helps?: string
+}
 
 export const lookAtSessions = (
   at: number,
@@ -48,6 +56,7 @@ export const lookAtSessions = (
     lookAt = lstat,
     follow = stat,
     saw = () => undefined,
+    sawHelper,
   }: {
     readonly limits?: SessionLimits
     readonly uid?: number
@@ -56,6 +65,8 @@ export const lookAtSessions = (
     readonly follow?: LookAt
     /** Called for each file that counts. */
     readonly saw?: (file: SessionFile) => void
+    /** Called for each file of a helper. These are looked for only when this is given, and the count is the same. */
+    readonly sawHelper?: (file: SessionFile) => void
   } = {},
 ): Looking<SessionLook> => {
   const { goesOn: isOn, say, why, isLate, until } = watch(limits.ms, mayGoOn, stop)
@@ -93,7 +104,8 @@ export const lookAtSessions = (
       () => isGood.get() && goesOn(),
     )
   }
-  const add = async (agent: string, tally: Ref<Tally>, path: string): Promise<boolean> => {
+  /** Gives a file of this user on. */
+  const add = async (path: string, use: (stats: Stats) => void): Promise<boolean> => {
     if (isOver(files, limits.files, "session files")) return false
     return (await Try.fromPromise(lookAt(path))).fold(
       (e) => {
@@ -102,17 +114,18 @@ export const lookAtSessions = (
         return false
       },
       (s) => {
-        const { count, bytes, firstAt, lastAt } = tally.get()
-        const changedAt = Math.floor(s.mtimeMs)
-        if (s.uid !== uid || !s.isFile()) return true
-        tally.set({
-          ...{ count: count + 1, bytes: bytes + s.size },
-          ...{ firstAt: Math.min(firstAt, changedAt), lastAt: Math.max(lastAt, changedAt) },
-        })
-        saw({ agent, path, stats: s })
+        if (s.uid === uid && s.isFile()) use(s)
         return true
       },
     )
+  }
+  const counted = (tally: Ref<Tally>, s: Stats): void => {
+    const { count, bytes, firstAt, lastAt } = tally.get()
+    const changedAt = Math.floor(s.mtimeMs)
+    tally.set({
+      ...{ count: count + 1, bytes: bytes + s.size },
+      ...{ firstAt: Math.min(firstAt, changedAt), lastAt: Math.max(lastAt, changedAt) },
+    })
   }
   /** Whether this user owns a folder further down. */
   const isMine = async (dir: string): Promise<boolean> =>
@@ -124,18 +137,17 @@ export const lookAtSessions = (
       (s) => s.uid === uid && s.isDirectory(),
     )
   /** The session files in a folder, and in those below it, down to so many. A link is neither a file nor a folder here. */
-  const tallyIn = (
-    agent: string,
-    tally: Ref<Tally>,
+  const filesIn = (
     dir: string,
     isSession: (file: string) => boolean,
     down: number,
+    use: (path: string, stats: Stats) => void,
   ): Promise<boolean> =>
     each(dir, async (entry) => {
       const path = join(dir, entry.name)
-      if (entry.isFile() && isSession(entry.name)) return add(agent, tally, path)
+      if (entry.isFile() && isSession(entry.name)) return add(path, (s) => use(path, s))
       if (down === 0 || !entry.isDirectory()) return true
-      return !(await isMine(path)) || tallyIn(agent, tally, path, isSession, down - 1)
+      return !(await isMine(path)) || filesIn(path, isSession, down - 1, use)
     })
   /** A count that is not whole would be a wrong one, so it is not kept. */
   const count = async (
@@ -145,7 +157,11 @@ export const lookAtSessions = (
     down: number,
   ): Promise<void> => {
     const tally = Ref(NONE)
-    const isGood = await tallyIn(name.slice(0, name.indexOf("/")), tally, dir, isSession, down)
+    const agent = name.slice(0, name.indexOf("/"))
+    const isGood = await filesIn(dir, isSession, down, (path, stats) => {
+      counted(tally, stats)
+      saw({ agent, path, stats })
+    })
     if (isGood && !isLate() && tally.get().count > 0) found.set(found.get().add({ name, ...tally.get() }))
   }
   /** The folder that holds them all, when it is there and this user's. */
@@ -157,13 +173,28 @@ export const lookAtSessions = (
         if (s.isDirectory()) await use()
       },
     )
+  /** Each session of `claude` can have a folder of its name, with the files of its helpers in `subagents`. */
+  const helpersIn = (project: string, use: (file: SessionFile) => void): Promise<boolean> =>
+    each(project, async (entry) => {
+      const session = join(project, entry.name)
+      const dir = join(session, "subagents")
+      if (!entry.isDirectory() || !(await isMine(session)) || !(await isMine(dir))) return true
+      return filesIn(
+        dir,
+        (file) => /^agent-.*\.jsonl$/s.test(file),
+        HELPER_DEPTH,
+        (path, stats) => use({ agent: "claude", path, stats, helps: `${session}.jsonl` }),
+      )
+    })
   const ofClaude = (dir: string): Promise<void> =>
     inTop(dir, () =>
       each(dir, async (entry) => {
         if (!entry.isDirectory()) return true
         if (isOver(folders, limits.folders, "project folders")) return false
         const path = join(dir, entry.name)
-        if (await isMine(path)) await count(`claude/${entry.name}`, path, (file) => file.endsWith(".jsonl"), 0)
+        if (!(await isMine(path))) return true
+        await count(`claude/${entry.name}`, path, (file) => file.endsWith(".jsonl"), 0)
+        if (sawHelper !== undefined) await helpersIn(path, sawHelper)
         return true
       }),
     )
