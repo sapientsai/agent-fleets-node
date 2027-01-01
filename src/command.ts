@@ -1,4 +1,4 @@
-/** `fleet-node join | run | status | inventory | install | units`. */
+/** `fleet-node join | run | status | inventory | running | sessions | install | units`. */
 import { existsSync } from "node:fs"
 import { homedir, hostname, userInfo } from "node:os"
 import { isAbsolute } from "node:path"
@@ -29,12 +29,14 @@ import { HELPER_HINTS, helperText, sudoersHints, sudoersText } from "./helper"
 import { ask } from "./hub"
 import { install, launcherPath } from "./install"
 import { HEALTHY, LAUNCHER_ENV, nodePath, SETTLED } from "./launcher"
-import { loadLocal, type Local } from "./local"
+import { isIndexed, loadLocal, type Local } from "./local"
 import { log } from "./log"
 import { type NodeStatus, runNode, statusPath } from "./node"
 import { loadOutbox } from "./outbox"
 import { firstPolicy, loadPolicy, policyPath } from "./policy"
 import { type AgentRunning, byAgent, lookAtRunning, type ProcessSource, type RunningLook } from "./running"
+import { type Listed, readSessions, type Session } from "./session-db"
+import type { Who } from "./session-lines"
 import { unitHints, type UnitKind, unitText } from "./units"
 
 const USAGE = `fleet-node join <hub-url> <token> [--host <name>]   join a hub, with a token that it gave for this machine
@@ -46,6 +48,8 @@ fleet-node inventory [--json]                      what this machine has, since 
                                                    agent-server, agent-sessions or agent-running
                      --changes [--since <days>]    each change of that, the newest first
 fleet-node running [--json]                        which agent programs run now. It asks no hub and looks for itself
+fleet-node sessions [--json] [--limit <number>]    what was read of the sessions of agent programs, the last active first.
+                                                   It asks no hub, and is there only with sessionIndex in local.json
 fleet-node install [--set-current]                 put this version and its launcher in ~/.local/lib/fleet-node
 fleet-node units --systemd | --launchd             print a file that keeps it running, and say where to save it
                  [--node <path>]                   with this Node in it, by its full path
@@ -195,6 +199,18 @@ const inventoryLine = ({ inventory }: NodeStatus): string => {
     (why) => `${here}. Not told to the hub: ${why}`,
   )
 }
+const indexLine = (local: Option<Local>, { sessionIndex }: Partial<NodeStatus>): string => {
+  if (local.exists((l) => l.sessionIndex && !isIndexed(l))) return "off: it needs inventory and agentSessions"
+  if (!local.exists(isIndexed)) return "off: no session is opened"
+  if (sessionIndex === undefined) return "on, and none is read yet"
+  const { files, indexed, tooLong, broken, why } = sessionIndex
+  const over = tooLong + broken > 0 ? `, lines passed over: ${tooLong} too long and ${broken} no good` : ""
+  const read = `on, sessions read: ${indexed} of ${files}${over}`
+  return Option(why).fold(
+    () => read,
+    (w) => `${read}. Not all is read: ${w}`,
+  )
+}
 type Looked = Wire<{ readonly here: number; readonly why: string | null }>
 /** Nothing when nobody looks and none are here. */
 const lookedLine = (what: string, looked: Option<Looked>, isOn: boolean): Option<string> =>
@@ -289,6 +305,7 @@ const status = (places: Places, out: Out): number => {
           Option(s.inventory?.agentSessions),
           isOn((l) => l.agentSessions),
         ).forEach((line) => out(`sessions  ${line}`))
+        out(`index     ${indexLine(local.toOption(), s)}`)
         lookedLine(
           "agent programs that ran at the last look",
           Option(s.inventory?.agentRunning),
@@ -307,6 +324,8 @@ const status = (places: Places, out: Out): number => {
   return code
 }
 
+/** How many sessions are shown when nobody says. */
+const SHOWN_SESSIONS = 20
 const DAY_MS = 24 * 60 * 60_000
 type Asked = {
   readonly isJson: boolean
@@ -467,6 +486,53 @@ const running = async (isJson: boolean, processes: Partial<ProcessSource>, out: 
   )
 }
 
+const SAYS: Readonly<Record<Who, string>> = {
+  person: "a person asked last",
+  program: "a program asked last",
+  said: "the agent spoke last",
+  call: "a tool was asked for last",
+  result: "a tool ran last",
+  stopped: "a person stopped it",
+}
+const sessionRow = (s: Session): ReadonlyArray<string> => [
+  Option(s.lastAt).fold(() => "no time", timeOf),
+  s.agent,
+  Option(s.startedBy).fold(
+    () => "",
+    (by) => `by a ${by}`,
+  ),
+  s.asked === 1 ? "1 request" : `${s.asked} requests`,
+  Option(s.last).fold(
+    () => "",
+    (who) => SAYS[who],
+  ),
+  `${s.tokens.reduce((sum, t) => sum + t.output, 0)} tokens out`,
+  s.id ?? "no id",
+  [s.folder ?? "no folder", ...Option(s.branch).toArray()].map(shown).join(", "),
+]
+const sessionsText = ({ all, sessions: some }: Listed, isJson: boolean): string => {
+  if (isJson) return JSON.stringify({ sessionsVersion: 1, all, sessions: some }, null, 2)
+  if (some.length === 0) return "none is read yet"
+  const table = tableOf(some.map(sessionRow))
+  return all > some.length ? `${table}\n${some.length} of ${all}. --limit <number> shows more` : table
+}
+/** From this machine's own file. It opens no session, and writes nothing. */
+const sessions = (places: Places, isJson: boolean, limit: number, out: Out): number => {
+  const local = loadLocal(places)
+  if (local.toOption().exists((l) => !isIndexed(l)))
+    return fails(
+      1,
+      "no session is opened here: it needs sessionIndex in local.json, with inventory and agentSessions on",
+    )
+  return readSessions(places, limit).fold(
+    (e) => fails(1, e.message),
+    (listed) => {
+      out(sessionsText(listed, isJson))
+      return 0
+    },
+  )
+}
+
 const prints = (made: Either<Error, string>, hints: ReadonlyArray<string>, out: Out): number =>
   made.fold(
     (e) => fails(1, e.message),
@@ -537,6 +603,7 @@ export const nodeCommand = async (
         changes: { type: "boolean" },
         since: { type: "string" },
         kind: { type: "string" },
+        limit: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     }),
@@ -556,7 +623,8 @@ export const nodeCommand = async (
     (values.node !== undefined && values.systemd !== true && values.launchd !== true) ||
     (values["set-current"] === true && command !== "install") ||
     ((values.changes === true || values.kind !== undefined) && command !== "inventory") ||
-    (values.json === true && command !== "inventory" && command !== "running") ||
+    (values.json === true && !["inventory", "running", "sessions"].includes(String(command))) ||
+    (values.limit !== undefined && command !== "sessions") ||
     (values.since !== undefined && values.changes !== true)
   if (isStray) return fails(2, `that is no command of this program\n${USAGE}`)
   if (command === "join") return joinHub(places, rest, Option(values.host), out)
@@ -567,6 +635,11 @@ export const nodeCommand = async (
     )
   if (command === "status") return status(places, out)
   if (command === "running") return running(values.json === true, processes, out)
+  if (command === "sessions") {
+    const limit = Option(values.limit).getOrElse(() => String(SHOWN_SESSIONS))
+    if (!/^[1-9]\d{0,4}$/.test(limit)) return fails(2, "--limit needs a whole number from 1 to 99999")
+    return sessions(places, values.json === true, Number(limit), out)
+  }
   if (command === "inventory") {
     const isDays = values.since === undefined || /^[1-9]\d{0,4}$/.test(values.since)
     if (!isDays) return fails(2, "--since needs a whole number of days, from 1 to 99999")

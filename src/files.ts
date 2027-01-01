@@ -23,7 +23,7 @@ export type Places = {
   readonly config: string
   /** `audit.jsonl`, `claims/`, `outbox.json`, `status.json` and `update.json`. */
   readonly state: string
-  /** `history.db`. */
+  /** `history.db`, `inventory.db` and `sessions.db`. */
   readonly data: string
   /** The launcher, and `versions/` with a folder for each version of this program. */
   readonly code: string

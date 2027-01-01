@@ -15,7 +15,7 @@ import { oneFolderFault } from "./folders"
 
 type Sqlite = typeof sqliteModule
 export type DbFile<T> = {
-  readonly name: "history.db" | "inventory.db"
+  readonly name: "history.db" | "inventory.db" | "sessions.db"
   /** SQLite's `user_version`, which `make` sets. */
   readonly version: number
   /** Makes the tables, in one transaction. */
@@ -133,6 +133,12 @@ export const openDb = <T>(places: Places, file: DbFile<T>, say: (text: string) =
         .mapLeft(({ why }) => new Error(`${file.name} can't be used: ${why}`)),
     )
 }
+
+/** Takes the file away, and what SQLite puts beside it. Nothing happens when it is not there. */
+export const dropDb = (places: Places, name: DbFile<unknown>["name"]): Either<Error, void> =>
+  passes(oneFolderFault(places.data)).flatMap(() =>
+    Try(() => filesOf(dbPath(places, name)).forEach((f) => rmSync(f, { force: true }))).toEither(because),
+  )
 
 /** Without its log nobody has it open, and then only `immutable` keeps SQLite from making two files beside it. */
 const readerOf = (sqlite: Sqlite, path: string): DatabaseSync => {
