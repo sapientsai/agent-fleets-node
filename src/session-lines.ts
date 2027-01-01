@@ -39,8 +39,11 @@ export type SessionFacts = Wire<{
   readonly tooLong: number
   readonly broken: number
 }>
-/** One reply can stand on several lines, and each has all of its tokens again. So the last few are known by their ids. */
-type Reply = { readonly id: string; readonly tokens: ReadonlyArray<ModelTokens> }
+/**
+ * One reply can stand on several lines, and each has all of its tokens again. So the last few are known by their ids. One that counts
+ * in another session has no tokens here.
+ */
+export type Reply = { readonly id: string; readonly isHere: boolean; readonly tokens: ReadonlyArray<ModelTokens> }
 /** The facts so far, and what the next line needs. */
 export type Reading = Wire<{
   readonly facts: SessionFacts
@@ -48,11 +51,18 @@ export type Reading = Wire<{
   /** The model that `codex` named last, and the sums that it told last. */
   readonly model: string | null
   readonly sums: Amounts | null
+  /** Whether `codex` tells the tokens of each reply by its id. Then the sums are not needed. */
+  readonly isByReply: boolean
+  /** Whether this is a helper that an agent started, and the id of the session that it helps, when its first line says it. */
+  readonly isHelper: boolean
+  readonly helps: string | null
 }>
 export type LineLimits = {
   readonly models: number
   /** A time after this is no good, or a made-up one would stand before all others for ever. */
   readonly latest: number
+  /** Asked once for each reply: whether it counts here, and not in another session or further up. */
+  readonly counts: (reply: string) => boolean
 }
 type Fields = Readonly<Record<string, unknown>>
 
@@ -79,7 +89,7 @@ export const NO_READING: Reading = {
     ...{ id: null, folder: null, branch: null, startedAt: null, lastAt: null },
     ...{ asked: 0, last: null, startedBy: null, tokens: [], tooLong: 0, broken: 0 },
   },
-  ...{ replies: [], model: null, sums: null },
+  ...{ replies: [], model: null, sums: null, isByReply: false, isHelper: false, helps: null },
 }
 
 const fieldsIn = (v: unknown): Fields => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Fields) : {})
@@ -128,6 +138,13 @@ const tally = (
     ? all.map((t) => (t.model === model ? { model, ...added(t, one, sign) } : t))
     : all.concat({ model, ...added(NOTHING, one, sign) })
 }
+
+/** The tokens of a session and of its helpers, by model. */
+export const together = (
+  all: ReadonlyArray<ReadonlyArray<ModelTokens>>,
+  most = MOST_MODELS,
+): ReadonlyArray<ModelTokens> =>
+  all.flat().reduce<ReadonlyArray<ModelTokens>>((sum, one) => tally(sum, one, 1, most), [])
 
 type Seen = {
   readonly id?: Option<string>
@@ -219,25 +236,37 @@ const callsIn = (message: Fields): ReadonlyArray<ModelTokens> => {
     ? [claudeTokens(message.model, usage)]
     : calls.map(fieldsIn).map((c) => claudeTokens(c.model ?? message.model, c))
 }
-const spentIn = (r: Reading, message: Fields, { models }: LineLimits): Reading => {
+/** The last line of a reply is the one that counts. */
+const withReply = (
+  r: Reading,
+  id: string,
+  told: ReadonlyArray<ModelTokens>,
+  { models, counts }: LineLimits,
+): Reading => {
+  const known = Option(r.replies.find((reply) => reply.id === id))
+  const isHere = known.fold(
+    () => counts(id),
+    (reply) => reply.isHere,
+  )
+  const calls = isHere ? told.filter(isAnything) : []
+  const before = known.fold<ReadonlyArray<ModelTokens>>(
+    () => [],
+    ({ tokens }) => tokens,
+  )
+  const without = before.reduce((all, one) => tally(all, one, -1, models), r.facts.tokens)
+  const tokens = calls.reduce((all, one) => tally(all, one, 1, models), without)
+  const replies = r.replies
+    .filter((reply) => reply.id !== id)
+    .concat({ id, isHere, tokens: calls })
+    .slice(-MOST_REPLIES)
+  return { ...r, replies, facts: { ...r.facts, tokens } }
+}
+const spentIn = (r: Reading, message: Fields, limits: LineLimits): Reading => {
   // The program writes a reply of its own, such as that the network is down, under a name that is no model.
   if (typeof message.usage !== "object" || message.usage === null || message.model === "<synthetic>") return r
   return idIn(message.id).fold(
     () => r,
-    (id) => {
-      const calls = callsIn(message).filter(isAnything)
-      const before = Option(r.replies.find((reply) => reply.id === id)).fold<ReadonlyArray<ModelTokens>>(
-        () => [],
-        ({ tokens }) => tokens,
-      )
-      const without = before.reduce((all, one) => tally(all, one, -1, models), r.facts.tokens)
-      const tokens = calls.reduce((all, one) => tally(all, one, 1, models), without)
-      const replies = r.replies
-        .filter((reply) => reply.id !== id)
-        .concat({ id, tokens: calls })
-        .slice(-MOST_REPLIES)
-      return { ...r, replies, facts: { ...r.facts, tokens } }
-    },
+    (id) => withReply(r, id, callsIn(message), limits),
   )
 }
 const claudeLine = (r: Reading, line: Fields, limits: LineLimits): Reading => {
@@ -269,6 +298,17 @@ const codexSums = (v: unknown): Option<Amounts> => {
 }
 const isLess = (a: Amounts, b: Amounts): boolean =>
   a.input < b.input || a.output < b.output || a.cacheRead < b.cacheRead || a.cacheWrite < b.cacheWrite
+/** One line for each reply, with its id. Versions from before have only the sums. */
+const codexReply = (r: Reading, payload: Fields, limits: LineLimits): Reading =>
+  idIn(payload.response_id)
+    .flatMap((id) => codexSums(payload.usage).map((spent) => ({ id, spent })))
+    .fold(
+      () => r,
+      ({ id, spent }) => {
+        const model = modelIn(payload.model).orNull() ?? r.model
+        return { ...withReply(r, id, [{ model, ...spent }], limits), isByReply: true }
+      },
+    )
 /** It tells the sums of the session and the last step, and sometimes the same again. So what the sums grew by is what counts. */
 const codexSpent = (r: Reading, info: Fields, { models }: LineLimits): Reading =>
   codexSums(info.total_token_usage).fold(
@@ -290,6 +330,20 @@ const codexStart = ({ source, thread_source: thread }: Fields): "person" | "prog
   (thread === undefined || thread === "user")
     ? "person"
     : "program"
+/** Whether another agent started it to help, and which session it then helps. Helpers of helpers name the first of all. */
+const codexHelper = ({
+  id,
+  source,
+  session_id: first,
+  parent_thread_id: parent,
+  thread_source: thread,
+}: Fields): Pick<Reading, "isHelper" | "helps"> => {
+  const { subagent } = fieldsIn(source)
+  if (subagent === undefined && thread !== "subagent") return { isHelper: false, helps: null }
+  const named = List.of<unknown>(first, parent, fieldsIn(fieldsIn(subagent).thread_spawn).parent_thread_id)
+  const helps = named.find((v) => v !== id && idIn(v).isSome()).flatMap(idIn)
+  return { isHelper: true, helps: helps.orNull() }
+}
 const codexItem = (r: Reading, { type, role, phase, content }: Fields): Option<Who> => {
   if (type === "message" && role === "user") return byWords(content, r.facts.startedBy ?? "person")
   // What it says in the middle of its work ends nothing.
@@ -302,16 +356,20 @@ const codexLine = (r: Reading, line: Fields, limits: LineLimits): Reading => {
   const at = timeIn(line.timestamp, limits.latest)
   if (line.type === "session_meta") {
     // One that goes on from another session has the first line of that one too, and only the first is its own.
-    if (r.facts.startedBy !== null) return r
+    if (r.facts.startedBy !== null || r.isHelper) return r
     const branch = branchIn(fieldsIn(payload.git).branch)
-    return seenIn(r, {
-      ...{ id: idIn(payload.id), folder: folderIn(payload.cwd), branch, at, startedBy: codexStart(payload) },
-    })
+    return {
+      ...seenIn(r, {
+        ...{ id: idIn(payload.id), folder: folderIn(payload.cwd), branch, at, startedBy: codexStart(payload) },
+      }),
+      ...codexHelper(payload),
+    }
   }
   if (line.type === "turn_context")
     return { ...seenIn(r, { folder: folderIn(payload.cwd) }), model: modelIn(payload.model).orNull() }
+  if (line.type === "token_usage_record") return codexReply(r, payload, limits)
   if (line.type === "event_msg") {
-    if (payload.type === "token_count") return codexSpent(r, fieldsIn(payload.info), limits)
+    if (payload.type === "token_count") return r.isByReply ? r : codexSpent(r, fieldsIn(payload.info), limits)
     return payload.type === "turn_aborted" ? doneBy(seenIn(r, { at }), Option<Who>("stopped")) : r
   }
   if (line.type !== "response_item") return r

@@ -6,7 +6,7 @@ import { afterLine, MOST_MODELS, NO_READING, type Reading } from "../src/session
 const LATEST = Date.parse("2026-02-01T00:00:00Z")
 const MARK = "hush-hush"
 const at = (s: number) => new Date(Date.parse("2026-01-02T03:04:00Z") + s * 1000).toISOString()
-const LIMITS = { models: MOST_MODELS, latest: LATEST }
+const LIMITS = { models: MOST_MODELS, latest: LATEST, counts: () => true }
 const read = (agent: string, lines: ReadonlyArray<object | string>, limits = LIMITS): Reading =>
   lines.reduce<Reading>(
     (r, l) => afterLine(agent, r, typeof l === "string" ? l : JSON.stringify(l), limits),
@@ -201,6 +201,7 @@ describe("a line of codex", () => {
     ["a tool that was asked for", item({ type: "custom_tool_call" }), "call", 0],
     ["what it gave", item({ type: "function_call_output" }), "result", 0],
     ["cut off", { type: "event_msg", timestamp: at(1), payload: { type: "turn_aborted" } }, "stopped", 0],
+    ["a note that it was cut off", asked("<turn_aborted>"), "said", 0],
     ["said in the middle", item({ type: "message", role: "assistant", phase: "commentary" }), "said", 0],
     ["a thought", item({ type: "reasoning" }), "said", 0],
     ["a note to the agent", item({ type: "message", role: "developer" }), "said", 0],
@@ -213,6 +214,60 @@ describe("a line of codex", () => {
     ["a thread of an agent", { thread_source: "subagent" }],
   ])("is started by a program: %s", (_, more) => {
     expect(codex(meta(more), asked())).toMatchObject({ startedBy: "program", last: "program", asked: 0 })
+  })
+})
+
+describe("a reply with an id", () => {
+  const record = (id: unknown, input: number, output: number, more: object = {}) => ({
+    ...{ type: "token_usage_record", timestamp: at(3) },
+    payload: { response_id: id, usage: { input_tokens: input, output_tokens: output }, ...more },
+  })
+  it("is asked about once, and has no tokens where it doesn't count", () => {
+    const asks: Array<string> = []
+    const counts = (id: string) => {
+      asks.push(id)
+      return id !== "m-2"
+    }
+    const lines = [agent("m-1", ["text"]), agent("m-2", ["text"]), agent("m-2", ["tool_use"]), agent("m-1", ["text"])]
+    const facts = read("claude", lines, { ...LIMITS, counts }).facts
+    expect(asks).toEqual(["m-1", "m-2"])
+    expect(facts).toMatchObject({ last: "said", tokens: [{ model: "model-a", input: 1, output: 10 }] })
+  })
+  it("is what counts for codex, and not the sums, which a copy begins with", () => {
+    const facts = codex(
+      ...[meta(), context("model-a"), record("r-1", 100, 5), count(sums(900, 90), sums(100, 5))],
+      ...[record("r-2", 50, 4, { model: "model-b" }), count(sums(950, 94), sums(50, 4))],
+    )
+    expect(facts.tokens).toEqual([
+      { model: "model-a", ...NONE, input: 100, output: 5 },
+      { model: "model-b", ...NONE, input: 50, output: 4 },
+    ])
+  })
+  it("leaves it to the sums when its id is no good", () => {
+    const facts = codex(meta(), context("m"), record(`${MARK} no id`, 100, 5), count(sums(100, 5), sums(100, 5)))
+    expect(facts.tokens).toEqual([{ model: "m", ...NONE, input: 100, output: 5 }])
+  })
+})
+
+describe("a helper of codex", () => {
+  const helperOf = (...lines: ReadonlyArray<object>) => {
+    const { isHelper, helps } = read("codex", lines)
+    return [isHelper, helps]
+  }
+  const spawned = (parent: unknown) => ({ source: { subagent: { thread_spawn: { parent_thread_id: parent } } } })
+  it.each([
+    ["no helper", {}, [false, null]],
+    ["one that goes on from another", { forked_from_id: "c-0", session_id: "c-1" }, [false, null]],
+    ["the first session of all", { ...spawned("c-8"), parent_thread_id: "c-8", session_id: "c-9" }, [true, "c-9"]],
+    ["the one that started it", { ...spawned("c-8"), session_id: "c-1", parent_thread_id: "c-8" }, [true, "c-8"]],
+    ["only in its source", spawned("c-8"), [true, "c-8"]],
+    ["by its thread", { thread_source: "subagent", parent_thread_id: "c-8" }, [true, "c-8"]],
+    ["nobody says which", { source: { subagent: "review" } }, [true, null]],
+    ["no good id", { ...spawned(`${MARK} no id`), session_id: 7 }, [true, null]],
+  ])("names its session: %s", (_, more, is) => {
+    expect(helperOf(meta(more))).toEqual(is)
+    // The first line of the session that it has a copy of comes after its own.
+    expect(helperOf(meta(more), meta({ id: "c-0", ...spawned("c-7") }))).toEqual(is)
   })
 })
 

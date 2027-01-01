@@ -307,7 +307,7 @@ The node keeps in which projects `claude` and `codex` have sessions, how many, a
 
 ### What is in the sessions, in numbers
 
-**This is off. Nothing is read until you turn it on** with `{ "localVersion": 1, "sessionIndex": true }` in `local.json`, and start the node again. Then the node opens the sessions that it counts, those of `claude` and `codex`, and keeps one row for each in `sessions.db`. **Nothing of it leaves this machine:** the hub is sent the same requests as without it. Turned off again, the node takes `sessions.db` away when it starts.
+**This is off. Nothing is read until you turn it on** with `{ "localVersion": 1, "sessionIndex": true }` in `local.json`, and start the node again. Then the node opens the sessions that it counts, those of `claude` and `codex`, and the files of their helpers, and keeps one row for each in `sessions.db`. **Nothing of it leaves this machine:** the hub is sent the same requests as without it. Turned off again, the node takes `sessions.db` away when it starts.
 
 **What is kept of a session:**
 
@@ -318,18 +318,24 @@ The node keeps in which projects `claude` and `codex` have sessions, how many, a
 - who did the last thing (`last`): `person` or `program` asked for something, `said` is the agent that spoke, `call` is a tool that was asked for and gave nothing back yet, `result` is a tool that did, and `stopped` is a person who cut the agent off
 - whether a person or a program started it (`startedBy`), as far as the agent program says. A person at a prompt and another program that types at one look the same
 - the tokens of each model (`tokens`): `input`, `output`, `cacheRead`, and what was written to the cache for 5 minutes, for 1 hour, or with no word of how long (`cacheWrite5m`, `cacheWrite1h`, `cacheWrite`). No prices
+- how many helpers with a file of their own it had (`helpers`)
 - how many of its lines were passed over: too long, or no JSON (`tooLong`, `broken`).
 
 **What is never kept or shown:** what anybody said or typed, what went into a tool or came out of it, what is in a file, a title, or a summary. To tell who a text is from, the node looks at its first words, and then lets go of them. The file's own name and place are kept only as a hash.
 
-- **A reply counts once,** however many lines it is on. What a helper of the agent used counts when it is in the same file. Helpers with a file of their own are not read.
-- **Copied lines don't count.** `claude` can put the lines of another session into a new one. Those with no version are passed over, and a session with nothing else has no times. Copies that look like new lines count in both. The same goes for `codex`.
+- **The tokens of a helper count for the session that it helps,** each under its own model. A helper is an agent that the agent started, and it changes nothing else of that session: not what was asked, who did the last thing, or the times. For `claude` these are the files `agent-*.jsonl` in the folder `subagents` of the session, up to 3 folders further down. For `codex` they are among the session files, and their first line says whom they help. So `codex` has fewer sessions here than in the count of files that the hub is told, and that count is as it was. A helper whose session isn't here is counted in `fleet-node status`, and added to nobody.
+- **A reply counts once on this machine,** however many lines and files it is on. A session that goes on from another can begin with all that was said there. Both programs give each reply an id, and a copy has the same one. So the tokens count in the file that was made first, as the file system says. When that one goes away, they count in the next. After files were put back from a backup the first can be another one, but a reply still counts once.
+- **How it knows a reply again:** `sessions.db` has 6 bytes of a hash of each id, about 23 bytes with all that goes with it. It keeps 600,000 of them, or 14 MB. When there are more, those of the files that changed longest ago are let go, and `status` says of how many files. Their tokens stay. But if one of these is copied after that, the copy counts again.
+- **Where `codex` names no reply,** as older versions may not, its sums are taken, and a copy counts again.
+- **Copied lines of `claude` with no version are passed over,** and a session with nothing else has no times.
+- **That a person stopped `codex`** is known by its line `turn_aborted`. This was seen with `codex` 0.179.0, run with a made-up model and stopped by a signal. It was not seen in the session of a person.
 - **You must own the file,** and it can't be a link. When another file is put in its place just before it is opened, it isn't read.
 - **When:** every 5 minutes, and only what is new. It doesn't run while a job or a command does, or while the version is on trial. When there is more to read, the next look comes a minute later, with the newest first. So the first fill of 2 GB takes about 20 minutes, with a second or two of work in each.
-- **How much:** a look reads at most 128 MB and 10 seconds. A line over 8 MB is passed over. At most 10,000 sessions are kept, the newest, and 8 models of each: what more there are stand together under `null`. When `sessions.db` reaches 48 MB, nothing more is written.
-- **A line counts once it has ended.** A file that was written anew is read again from its start.
+- **How much:** a look reads at most 128 MB and 10 seconds. A line over 8 MB is passed over. At most 10,000 sessions and 20,000 files of helpers are kept, the newest, and 8 models of each: what more there are stand together under `null`. The tokens of a helper that isn't kept are missing. When `sessions.db` reaches 48 MB, nothing more is written.
+- **A line counts once it has ended.** A file that was written anew is read again from its start. So is a copy, once the file that its replies came from is found.
+- **After an update that reads the lines in another way, all is read again.** `sessions.db` is emptied at the start, and fills as at first. So for some minutes `fleet-node sessions` shows only some of them.
 
-`fleet-node sessions` shows them, the last active first. It shows 20, and more with `--limit <number>`. `--json` has all that is kept. `fleet-node status` says whether this is on, how many of the files were read, and why not all were.
+`fleet-node sessions` shows them, the last active first. It shows 20, and more with `--limit <number>`. `--json` has all that is kept. `fleet-node status` says whether this is on, how many of the files were read, how many are of helpers, and why not all were read.
 
 ### Which agent programs run now
 

@@ -16,7 +16,7 @@ import { keeperIn } from "../src/inventory"
 import { localIn } from "../src/local"
 import { type NodeStatus, statusPath } from "../src/node"
 import { pointerPath } from "../src/pointer"
-import { lookAtSessions, SESSION_LIMITS, type SessionLook, type Sessions } from "../src/sessions"
+import { lookAtSessions, SESSION_LIMITS, type SessionLook, type Sessions, type SessionFile } from "../src/sessions"
 import { besidesCounts, call, jobOrder, places, put, script, writePolicy } from "./fixture"
 import { type Files, homeWith, node, someSyncs, until, write } from "./home"
 
@@ -119,6 +119,27 @@ describe("a look at the sessions of the agent programs", () => {
     // The guard itself works.
     expect(() => readFileSync(join(home, `${P}/-srv-a/one.jsonl`))).toThrow("was opened")
     expect(seen.opened.splice(0)).toHaveLength(1)
+  })
+  it("counts no helper, also when they are asked for, and gives each with its session", async () => {
+    const dir = ".claude/projects/-srv-shop"
+    const home = homeWith({
+      ...{ [`${dir}/one.jsonl`]: "x", [`${dir}/one/subagents/agent-1.jsonl`]: "y" },
+      ...{ [`${dir}/one/subagents/a/b/c/agent-2.jsonl`]: "y", [`${dir}/one/subagents/a/b/c/d/agent-3.jsonl`]: "y" },
+      ...{ [`${dir}/one/subagents/run.jsonl`]: "y", [`${dir}/one/agent-4.jsonl`]: "y" },
+    })
+    const files: Array<unknown> = []
+    const lookWith = async (more: object) =>
+      (await lookAtSessions(1, home, () => true, new AbortController().signal, more).look).orThrow()
+    const plain = await lookWith({})
+    const sawHelper = ({ agent, path, helps }: SessionFile) => files.push([agent, path, helps])
+    const withThem = await lookWith({ sawHelper })
+    expect(withThem.found).toEqual(plain.found)
+    expect(plain.found).toMatchObject([{ name: "claude/-srv-shop", count: 1, bytes: 1 }])
+    const top = `${home}/${dir}/one`
+    expect(files.toSorted()).toEqual([
+      ["claude", `${top}/subagents/a/b/c/agent-2.jsonl`, `${top}.jsonl`],
+      ["claude", `${top}/subagents/agent-1.jsonl`, `${top}.jsonl`],
+    ])
   })
   it("finds none in a home with none, and knows that well", async () => {
     for (const files of [{}, { ".claude/CLAUDE.md": "" }, { [P]: "", ".codex/sessions": "" }]) {

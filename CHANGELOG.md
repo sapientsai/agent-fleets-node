@@ -4,9 +4,9 @@
 
 **The node can now read the sessions of `claude` and `codex`, for numbers, ids and times. It is off unless you turn it on** with `"sessionIndex": true` in `local.json`. Until then it opens none, as before. **Nothing that is read from one leaves the machine:** the hub is sent the same requests.
 
-- Added: with `sessionIndex` on, `sessions.db` has one row for each session: its id, folder, branch and git clone, when it began and when something last happened, how many requests a person typed, who did the last thing, who started it, and the tokens of each model. Nothing that anybody said or typed is kept, and no title, tool input or output. `docs/node.md` has the whole list, and the limits. Turned off again, the file is taken away.
+- Added: with `sessionIndex` on, `sessions.db` has one row for each session: its id, folder, branch and git clone, when it began and when something last happened, how many requests a person typed, who did the last thing, who started it, and the tokens of each model. The tokens of helpers that have a file of their own count for the session that started them, and a reply that stands in more than one session counts once. Nothing that anybody said or typed is kept, and no title, tool input or output. `docs/node.md` has the whole list, and the limits. Turned off again, the file is taken away.
 - Added: `fleet-node sessions [--json] [--limit <number>]` shows them, the last active first.
-- Added: `fleet-node status` says whether the sessions are read, how many of the files were, and why not all.
+- Added: `fleet-node status` says whether the sessions are read, how many of the files were, how many of them are of helpers, and why not all.
 
 ## 0.5.1, 2027-01-01
 

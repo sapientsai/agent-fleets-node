@@ -14,7 +14,7 @@ import { type Either, Left, None, Option, Ref, Right, Set, Try } from "functype"
 import { isAbsent } from "./clone"
 import { because } from "./files"
 import { inTurn, type Looking, ownUid, watch } from "./look"
-import type { Place, Row, Sessions } from "./session-db"
+import { type IndexCount, NO_COUNT, type Place, type Row, type Sessions } from "./session-db"
 import { afterLine, afterTooLong, idIn, type LineLimits, MOST_MODELS, NO_READING, type Reading } from "./session-lines"
 import { lookAtSessions, SESSION_AGENTS, SESSION_LIMITS, type SessionFile, type SessionLimits } from "./sessions"
 
@@ -28,25 +28,25 @@ export type IndexLimits = {
   /** How many sessions are kept, and how many models of each. */
   readonly sessions: number
   readonly models: number
+  /** How many helpers of `claude` are kept, and how many replies are known again. */
+  readonly helpers: number
+  readonly replies: number
   readonly files: SessionLimits
 }
+/** A row takes about 1 kB and a reply 23 bytes, so that many of each fit in the file. */
 export const INDEX_LIMITS: IndexLimits = {
   ...{ bytes: 128 * 1024 * 1024, ms: 10_000, line: 8 * 1024 * 1024, block: 256 * 1024 },
-  ...{ sessions: 10_000, models: MOST_MODELS, files: SESSION_LIMITS },
+  ...{ sessions: 10_000, models: MOST_MODELS, helpers: 20_000, replies: 600_000, files: SESSION_LIMITS },
 }
-export type IndexState = {
-  /** How many session files there are, and how many of them were read to their end. */
+export type IndexState = IndexCount & {
+  /** How many files of sessions and helpers there are. */
   readonly files: number
-  readonly indexed: number
-  /** How many lines were passed over, because they were too long or no JSON. */
-  readonly tooLong: number
-  readonly broken: number
   /** Why the last look could not finish, or what it could not read. */
   readonly why: Option<string>
   /** Whether there is more to read, and nothing wrong. Then the next look comes soon. */
   readonly isMore: boolean
 }
-export const NO_INDEX: IndexState = { files: 0, indexed: 0, tooLong: 0, broken: 0, why: None(), isMore: false }
+export const NO_INDEX: IndexState = { files: 0, ...NO_COUNT, why: None(), isMore: false }
 
 /** Without O_NONBLOCK, opening a pipe would wait for ever. */
 const FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
@@ -58,8 +58,8 @@ const NEW_PLACE: Pick<Place, "readTo" | "isInLine"> = { readTo: 0, isInLine: fal
 
 const keyOf = (path: string): string => createHash("sha256").update(path).digest("hex").slice(0, 32)
 const nodeOf = (s: Stats): string => `${s.dev}:${s.ino}`
-const isSame = (p: Place, s: Stats): boolean =>
-  p.isDone && p.node === nodeOf(s) && p.size === s.size && p.changedAt === s.mtimeMs
+const isSame = (p: Place & Pick<Row, "again">, s: Stats): boolean =>
+  p.again === "no" && p.isDone && p.node === nodeOf(s) && p.size === s.size && p.changedAt === s.mtimeMs
 /** The id is in the name of the file as well: all of it for `claude`, and the end of it for `codex`. */
 const idFromName = (path: string): Option<string> => {
   const name = basename(path, ".jsonl")
@@ -72,6 +72,7 @@ type Cursor = typeof NEW_PLACE & {
   readonly begun: ReadonlyArray<Buffer>
   readonly begunBytes: number
 }
+type Begun = Pick<Row, "bornAt" | "again">
 /** What is known after one more block. `readTo` stands only where a line ends, or in one that is too long. */
 const afterBlock = (c: Cursor, block: Buffer, agent: string, mostLine: number, limits: LineLimits): Cursor => {
   const last = block.lastIndexOf(NEWLINE)
@@ -162,7 +163,7 @@ export const lookIntoSessions = ({
   const isThrough = Ref(false)
   /** The file is full or can't be written, so to read on would be for nothing. */
   const isOff = Ref(false)
-  const lines: LineLimits = { models: limits.models, latest: at + DAY_MS }
+  const lines: Omit<LineLimits, "counts"> = { models: limits.models, latest: at + DAY_MS }
   const block = Math.min(limits.block, limits.line)
   const mayRead = (): boolean => goesOn() && !isOff.get() && left.get() > 0
   const kept = <T>(done: Either<Error, T>): Option<T> =>
@@ -173,25 +174,42 @@ export const lookIntoSessions = ({
       })
       .toOption()
 
-  /** From where the last read ended, when it is the same file and only grew. Else from the start. */
-  const beginAt = async (file: FileHandle, s: Stats, known: Option<Row>): Promise<Cursor> => {
+  /**
+   * From where the last read ended, when it is the same file and only grew. Else from the start: one that was written anew is dropped
+   * first, and one that is read again since some of its replies count elsewhere now is not, as it still has the same ones.
+   */
+  const beginAt = async (file: FileHandle, s: Stats, key: string): Promise<Option<Cursor & Begun>> => {
     const fresh: Cursor = { ...NEW_PLACE, reading: NO_READING, begun: [], begunBytes: 0 }
+    const known = kept(store.row(key)).getOrElse(() => None())
     const row = known.filter(({ place }) => place.node === nodeOf(s) && place.readTo <= s.size).orUndefined()
-    if (row === undefined || (await markAt(file, row.place.readTo)) !== row.place.mark) return fresh
-    return { ...fresh, readTo: row.place.readTo, isInLine: row.place.isInLine, reading: row.reading }
+    if (row === undefined || (await markAt(file, row.place.readTo)) !== row.place.mark) {
+      if (known.isSome()) kept(store.drop([key]))
+      // Not every file system tells when a file was made.
+      const bornAt = s.birthtimeMs > 0 ? s.birthtimeMs : s.mtimeMs
+      return Option({ ...fresh, bornAt, again: "no" as const }).filter(() => !isOff.get())
+    }
+    const { bornAt, again, place, reading } = row
+    return Option(
+      again === "due"
+        ? { ...fresh, bornAt, again: "begun" as const }
+        : { ...fresh, readTo: place.readTo, isInLine: place.isInLine, reading, bornAt, again },
+    )
   }
-  const readOn = async (file: FileHandle, { agent, path, stats }: SessionFile): Promise<Either<Error, void>> => {
+  const readOn = async (file: FileHandle, { agent, path, stats, helps }: SessionFile): Promise<Either<Error, void>> => {
     const s = await file.stat()
     // Somebody can have put another one there since it was looked at.
     if (!s.isFile() || s.uid !== uid || nodeOf(s) !== nodeOf(stats)) return Left(new Error("it is another file now"))
     const key = keyOf(path)
-    const known = kept(store.row(key)).getOrElse(() => None())
-    if (isOff.get()) return Right(undefined)
-    const cursor = Ref(await beginAt(file, s, known))
+    const begun = (await beginAt(file, s, key)).orUndefined()
+    if (begun === undefined) return Right(undefined)
+    const { bornAt, again } = begun
+    const counts = kept(store.begin({ key, agent, bornAt, again })).orUndefined()
+    if (counts === undefined) return Right(undefined)
+    const cursor = Ref<Cursor>(begun)
     const from = cursor.get().readTo
     const seenTo = Ref(from)
     for await (const bytes of blocksOf(file, from, s.size, block)) {
-      cursor.set(afterBlock(cursor.get(), bytes, agent, limits.line, lines))
+      cursor.set(afterBlock(cursor.get(), bytes, agent, limits.line, { ...lines, counts }))
       seenTo.set(seenTo.get() + bytes.length)
       left.set(left.get() - bytes.length)
       // It reads on past its share to the end of the first line, or one that is longer than that would never be read.
@@ -200,10 +218,11 @@ export const lookIntoSessions = ({
     const { readTo, isInLine, reading } = cursor.get()
     const isDone = seenTo.get() >= s.size
     if (!isDone) isMore.set(true)
+    const row = { key, agent, bornAt, again: isDone ? "no" : again, helps: Option(helps).map(keyOf) } as const
     const facts = { ...reading.facts, id: reading.facts.id ?? idFromName(path).orNull() }
     const place = { node: nodeOf(s), size: s.size, changedAt: s.mtimeMs, readTo, isInLine, isDone }
     const mark = await markAt(file, readTo)
-    kept(store.save({ key, agent, place: { ...place, mark }, reading: { ...reading, facts } }))
+    kept(store.save({ ...row, place: { ...place, mark }, reading: { ...reading, facts } }))
       .filter((isSaved) => !isSaved)
       .forEach(() => {
         say("sessions.db is full")
@@ -229,9 +248,10 @@ export const lookIntoSessions = ({
   }
   const run = async (): Promise<void> => {
     const chain = Ref<Chain>(None())
+    const add = (file: SessionFile): void => chain.set(Option({ file, next: chain.get() }))
     const counted = lookAtSessions(at, home, goesOn, stop, {
       ...{ uid, limits: limits.files },
-      saw: (file) => chain.set(Option({ file, next: chain.get() })),
+      ...{ saw: add, sawHelper: add },
     })
     const look = (await counted.look).orUndefined()
     if (look === undefined) return
@@ -239,18 +259,36 @@ export const lookIntoSessions = ({
     // The last changed first, so that after the first look the newest are known.
     const all = Array.from(filesIn(chain.get())).toSorted((a, b) => b.stats.mtimeMs - a.stats.mtimeMs)
     files.set(all.length)
-    const wanted = all.slice(0, limits.sessions)
-    if (all.length > wanted.length) say(`there are over ${limits.sessions} sessions, and the newest of them are kept`)
+    const newest = (isHelper: boolean, most: number, what: string): ReadonlyArray<SessionFile> => {
+      const these = all.filter((f) => (f.helps !== undefined) === isHelper)
+      if (these.length > most) say(`there are over ${most} ${what}, and the newest of them are kept`)
+      return these.slice(0, most)
+    }
+    const isWanted = Set(
+      newest(false, limits.sessions, "sessions")
+        .concat(newest(true, limits.helpers, "helpers"))
+        .map((f) => keyOf(f.path)),
+    )
+    const wanted = all.filter((f) => isWanted.has(keyOf(f.path)))
     const places = kept(store.places()).orUndefined()
     if (places === undefined) return
-    const isWanted = Set(wanted.map((f) => keyOf(f.path)))
     const isThere = Set(all.map((f) => keyOf(f.path)))
     const isWhole = SESSION_AGENTS.every((agent) => look.whole.includes(agent))
     // Where a folder could not be read, nobody knows whether the others went.
     const gone = places.toList().filter(([key]) => !isWanted.has(key) && (isWhole || isThere.has(key)))
     if (gone.size > 0) kept(store.drop(gone.map(([key]) => key).toArray()))
-    const changed = wanted.filter((f) => !places.get(keyOf(f.path)).exists((p) => isSame(p, f.stats)))
-    await inTurn(changed, readFile)
+    const now = gone.size > 0 ? kept(store.places()).getOrElse(() => places) : places
+    await inTurn(
+      wanted.filter((f) => !now.get(keyOf(f.path)).exists((p) => isSame(p, f.stats))),
+      readFile,
+    )
+    // A reply that was first read in a copy counts in the older file now. So the copy is read again, and mostly still in this look.
+    const then = kept(store.places()).getOrElse(() => now)
+    await inTurn(
+      wanted.filter((f) => then.get(keyOf(f.path)).exists((p) => p.again === "due")),
+      readFile,
+    )
+    kept(store.settle(limits.replies))
     clones.map((paths) => Set(paths)).forEach((paths) => kept(store.match((folder) => cloneAbove(folder, paths))))
   }
   const whyNow = (): Option<string> =>
