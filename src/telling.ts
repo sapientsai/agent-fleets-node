@@ -23,7 +23,10 @@ const LIMIT_MS = 10_000
 export type TellingLimits = {
   /** Between two requests, once the hub has all, or after a fault. */
   readonly tellMs: number
-  /** For a hub that doesn't know the address, and for the changes and the counts with one that doesn't keep them. */
+  /**
+   * For a hub that doesn't know the address, and for the changes and the counts with one that doesn't keep them. Also how old the
+   * counts that the hub kept may be before it is told them again.
+   */
   readonly tellAgainMs: number
 }
 export const TELLING_LIMITS: TellingLimits = { tellMs: 60_000, tellAgainMs: 60 * 60_000 }
@@ -48,6 +51,7 @@ export type Telling = {
 /** Each is asked only when a request may be due. */
 export type More = {
   readonly changes: () => Option<ReadonlyArray<Change>>
+  /** Made anew each time. */
   readonly counts: () => Option<Counts>
 }
 /** What goes along with the samples when the hub was not told it yet. */
@@ -61,7 +65,7 @@ type News = {
 const NO_NEWS: News = { inventory: None(), heal: None(), changes: None(), counts: None() }
 const sameAs = ({ osRelease, tools }: Inventory): string => JSON.stringify([osRelease, tools])
 const textOf = (rows: ReadonlyArray<HealState | Change>): string => JSON.stringify(rows)
-/** When it was counted is no news. */
+/** When it was counted is no difference. That the node still counts is told once the last ones are old. */
 const countsOf = ({ rows }: Counts): string => JSON.stringify(rows)
 
 /** A part that a hub of before doesn't know. It counts as told only when the hub says that it kept it, and else waits a while. */
@@ -106,6 +110,8 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
   const fault = Ref(None<string>())
   const changesPart = openPart("changes", limits.tellAgainMs, warn)
   const countsPart = openPart("counts", limits.tellAgainMs, warn)
+  /** When the hub last kept the counts, by a clock that nobody can set. */
+  const countsKeptAt = Ref(0)
 
   const settled = (): Promise<void> => now.get().getOrElse(() => Promise.resolve())
   const failed = (e: Error): false => {
@@ -121,7 +127,10 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
     fault.set(None())
     const [keptChanges, keptCounts] = [words.changes === "kept", words.counts === "kept"]
     if (sent.changes.isSome()) changesPart.heard(keptChanges)
-    if (sent.counts.isSome()) countsPart.heard(keptCounts)
+    if (sent.counts.isSome()) {
+      countsPart.heard(keptCounts)
+      if (keptCounts) countsKeptAt.set(performance.now())
+    }
     // One that has gone back may have lost the rest too.
     const { inventory, heal, changes, counts } = told.get()
     told.set(
@@ -147,6 +156,7 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
       () => [],
       (f) => history.after(f, MOST_SAMPLES),
     )
+    const areCountsOld = performance.now() - countsKeptAt.get() >= limits.tellAgainMs
     const news: News = {
       inventory: is.get().inventory.filter((i) => !told.get().inventory.map(sameAs).contains(sameAs(i))),
       heal: is.get().heal.filter((h) => !told.get().heal.map(textOf).contains(textOf(h))),
@@ -154,7 +164,7 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
         (c) => !told.get().changes.map(textOf).contains(textOf(c)),
       ),
       counts: (countsPart.isDue() ? more.counts() : None<Counts>()).filter(
-        (c) => !told.get().counts.map(countsOf).contains(countsOf(c)),
+        (c) => areCountsOld || !told.get().counts.map(countsOf).contains(countsOf(c)),
       ),
     }
     notBefore.set(performance.now() + limits.tellMs)

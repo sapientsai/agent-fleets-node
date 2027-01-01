@@ -228,11 +228,11 @@ This is all of it, in the key `counts` of `POST v1/history`:
 }
 ```
 
-- **`at`** is when the node made it. A row says of which kind it is, and of which agent program: `claude`, `codex`, `gemini`, `opencode` or `aider`. For `repo`, the git clones, that is null.
+- **`at`** is when the node made it, from the list that it keeps. When it last looked for these things can be earlier, and `fleet-node status` says so when a look failed. A row says of which kind it is, and of which agent program: `claude`, `codex`, `gemini`, `opencode` or `aider`. For `repo`, the git clones, that is null.
 - **`items`** is how many things of that kind are here now. **`total`** is what they add up to where each is a number itself: for `agent-sessions` all sessions, where `items` is the number of folders that they are in, and for `agent-running` how many run. Else it is null. No number is over 1,000,000.
 - **Nothing else of them is told:** no name, no path, no hash, no version, no branch, no address of a remote, and not when a session was active.
 - **What is not here has no row,** and nor has what the node doesn't look at: git clones with no `repoDirs`, and the others with `agentSetup`, `agentSessions` or `agentRunning` off. With `"inventory": false` nothing is counted or told.
-- **When:** after each start, and then when a number is another than the hub was last told, once a minute at most. After a start they are those of the last look before it, until the node has looked again.
+- **When:** after each start, and then when a number is another than the hub was last told, once a minute at most. **When none is, they are told again once the hub has had them for an hour,** made anew. So a hub can show that the node still counts. That is one more request an hour at most. After a start they are those of the last look before it, until the node has looked again.
 - **A hub that kept them answers `"counts": "kept"`,** beside `upTo`. After any other good answer it is as with the changes: the node tells all the rest, tries the counts again in an hour, and `fleet-node status` says why they are not told. It also says so when they are turned off or can't be read.
 - **Turning it off takes nothing back.** The hub may hold the counts that it was told before.
 

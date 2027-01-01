@@ -1,5 +1,9 @@
 # Changelog
 
+## Not released yet
+
+- Changed: the counts are told again each hour though none changed, so a hub can show that the node still counts. That is one more request an hour at most, with the same numbers and a new `at`. The contract is as it was.
+
 ## 0.5.0, 2027-01-01
 
 **After the update the node tells the hub how many of some things are on its machine, unless you turn it off.** 0.4.0 told the hub nothing of these. They are numbers only: how many git clones, and for each agent program, such as `claude`, how many rule files, skills, commands, subagents, plugins, tool servers and sessions it has, and how many of it run. **No name, path, hash, version, branch, address or time of any of them leaves the machine.** `"counts": false` in `local.json` turns it off. `docs/node.md` shows all that is sent.
