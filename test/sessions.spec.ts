@@ -235,6 +235,8 @@ describe("a look at the sessions of the agent programs", () => {
     await begun.over
     const stop = new AbortController()
     const stopped = lookAtSessions(1, home, () => true, stop.signal, {
+      // Or its own time would end it, and not the stop.
+      limits: { ...SESSION_LIMITS, ms: 180_000 },
       follow: () => new Promise<never>(() => undefined),
     })
     await wait(20)

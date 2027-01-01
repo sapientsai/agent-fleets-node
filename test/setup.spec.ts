@@ -373,7 +373,12 @@ describe("a look at what the agent programs have", () => {
     expect((await begun.look).isNone()).toBe(true)
     await begun.over
     const stop = new AbortController()
-    const stopped = lookAtSetup(1, home, () => true, stop.signal, { lookAt: () => new Promise<never>(() => undefined) })
+    // Or its own time would end it, and not the stop.
+    const limits = { ...SETUP_LIMITS, ms: 180_000 }
+    const stopped = lookAtSetup(1, home, () => true, stop.signal, {
+      limits,
+      lookAt: () => new Promise<never>(() => undefined),
+    })
     await wait(20)
     stop.abort()
     expect((await stopped.look).isNone()).toBe(true)

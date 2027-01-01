@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { History } from "../src/history"
 import type { Keeper } from "../src/inventory"
 import { type NodeStatus, openNode, statusPath } from "../src/node"
-import { fakeHub, jobOrder, joined, noProcesses, places, reading, refresh, script, writePolicy } from "./fixture"
+import { fakeHub, HOLDS, jobOrder, joined, noProcesses, places, reading, refresh, writePolicy } from "./fixture"
 
 const bad = vi.hoisted(() => ({ calls: new Set<string>(), asked: [] as Array<string> }))
 vi.mock("../src/history", async (load) => {
@@ -100,7 +100,7 @@ describe("a history or an inventory that throws", () => {
       bad.calls.add(name)
       const hub = await fakeHub()
       const p = joined(places(), hub.url)
-      writePolicy(p, { long: script("setInterval(() => {}, 1000)") })
+      writePolicy(p, { long: HOLDS })
       const node = openNode({
         places: p,
         read: (host) => Promise.resolve(reading(host)),

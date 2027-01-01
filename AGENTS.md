@@ -91,7 +91,9 @@ An update can be rolled back, and then an older version reads what a newer one w
 
 ## Tests
 
-- They are in `test/*.spec.ts`, and use Vitest.
+- They are in `test/*.spec.ts`, and use Vitest. Each has 60 seconds, set in `vitest.config.ts`. One that must be faster measures that itself.
+- **What a test expects to be ended is there for 180 seconds by itself,** and so is its own time limit. The job `HOLDS` is one. Anything shorter would
+  end in time without help, and the test would pass when nobody ends it.
 - **Every name, path and output in a test is made up,** such as `box-a` or `hub.example`.
 - Tests write only in a folder from `tempHome()` in `test/fixture.ts`, and give a program that they start a home folder of its own.
 - **An update is tested with a registry on this machine,** from `test/registry.ts`. `test/switch.spec.ts` runs whole ones, with the program as it is

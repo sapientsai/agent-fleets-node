@@ -32,13 +32,13 @@ import {
   besidesCounts,
   call,
   fakeHub,
+  HOLDS,
   jobOrder,
   joined,
   noProcesses,
   places,
   put,
   reading,
-  script,
   tempHome,
   writePolicy,
 } from "./fixture"
@@ -377,7 +377,9 @@ describe("the look for clones", () => {
     await begun.over
     const stop = new AbortController()
     const slow = () => new Promise<never>(() => undefined)
-    const stopped = lookForClones(1, [at], () => true, stop.signal, { lookAt: slow })
+    // Or its own time would end it, and not the stop.
+    const limits = { ...CLONE_LIMITS, ms: 180_000 }
+    const stopped = lookForClones(1, [at], () => true, stop.signal, { lookAt: slow, limits })
     // It waits for the disk by then.
     await wait(20)
     stop.abort()
@@ -527,7 +529,7 @@ const statusIn = (p: Places) => JSON.parse(readFileSync(statusPath(p), "utf8")) 
 const node = async (dirs: ReadonlyArray<unknown> | undefined, more: object = {}, launcher = None<number>()) => {
   const hub = await fakeHub()
   const p = joined(places(), hub.url)
-  writePolicy(p, { long: script("setTimeout(() => {}, 20_000)") })
+  writePolicy(p, { long: HOLDS })
   const settings = (repoDirs: unknown) =>
     put(
       localPath(p),

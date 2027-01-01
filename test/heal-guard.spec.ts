@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { Healing, HealingOptions } from "../src/heal"
 import { type NodeStatus, openNode, statusPath } from "../src/node"
 import type { Job } from "../src/policy"
-import { fakeHub, jobOrder, joined, places, reading, refresh, script, writePolicy } from "./fixture"
+import { fakeHub, HOLDS, jobOrder, joined, places, reading, refresh, writePolicy } from "./fixture"
 
 const bad = vi.hoisted(() => ({ call: "", asked: [] as Array<string> }))
 vi.mock("../src/heal", async (load) => {
@@ -38,7 +38,7 @@ describe("rules that throw", () => {
     bad.call = name
     const hub = await fakeHub()
     const p = joined(places(), hub.url)
-    writePolicy(p, { long: script("setInterval(() => {}, 1000)") })
+    writePolicy(p, { long: HOLDS })
     const node = openNode({ places: p, read: (host) => Promise.resolve(reading(host)), limits: { tellMs: 0 } })
     await node.sync()
     await node.idle()
