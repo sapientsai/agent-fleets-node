@@ -320,7 +320,8 @@ describe("telling the hub the history", () => {
     w.hub.takesCounts = true
     expect(await told(HOUR - 1)).toEqual([])
     expect(await told(1)).toEqual([[null, counted(2, 4)]])
-    expect(await told(2 * HOUR)).toEqual([])
+    // The changes are not told again for being old.
+    expect(await told(2 * HOUR)).toEqual([[null, counted(2, 4)]])
     expect(w.t.countsFault().isNone()).toBe(true)
     expect(w.warn.mock.calls).toEqual([
       ["the counts of what this machine has were not told: the hub doesn't take the counts"],
@@ -333,6 +334,57 @@ describe("telling the hub the history", () => {
     expect([w.t.changesFault().isSome(), w.t.countsFault().isNone()]).toEqual([true, true])
     w.kept.counts = counted(4, 6)
     expect(await told(1)).toEqual([[null, counted(4, 6)]])
+  })
+  it("tells counts that are the same again once the hub has had them for an hour, made anew, and nothing else", async () => {
+    const w = await world(0)
+    w.t.has(TOOLS)
+    w.t.heals([])
+    w.kept.changes = [change(1)]
+    // As `inventory.db` is counted: the time is another each time. The first go has two requests.
+    const at = { now: 0 }
+    vi.spyOn(w.kept, "counts", "get").mockImplementation(() => counted((at.now += 1), 3))
+    expect((await w.go()).map((r) => r.counts)).toEqual([counted(1, 3)])
+    for (let i = 1; i < 60; i++) expect([i, await w.go(MINUTE)]).toEqual([i, []])
+    const again = await w.go(MINUTE)
+    expect(again).toEqual([
+      {
+        ...{ historyVersion: 1, epoch: EPOCH, samples: [], inventory: null, heal: null, changes: null },
+        counts: counted(62, 3),
+      },
+    ])
+    // The next hour begins with what was kept last.
+    expect(await w.go(59 * MINUTE)).toEqual([])
+    expect((await w.go(MINUTE)).map((r) => r.counts)).toEqual([counted(64, 3)])
+  })
+  it("counts the hour anew from counts that differ, and not from a request that had none or failed", async () => {
+    const w = await world(1)
+    w.kept.counts = counted(1, 3)
+    await w.go()
+    w.kept.counts = counted(2, 4)
+    expect((await w.go(30 * MINUTE)).map((r) => r.counts)).toEqual([counted(2, 4)])
+    w.kept.counts = counted(3, 4)
+    w.all.samples.push(sample(2))
+    expect((await w.go(59 * MINUTE)).map((r) => [seqs(r), r.counts])).toEqual([[[2], null]])
+    w.hub.onHistory = () => 500
+    expect((await w.go(MINUTE)).map((r) => r.counts)).toEqual([counted(3, 4)])
+    w.hub.onHistory = null
+    w.kept.counts = counted(4, 4)
+    expect((await w.go(MINUTE)).map((r) => r.counts)).toEqual([counted(4, 4)])
+    expect(await w.go(59 * MINUTE)).toEqual([])
+  })
+  it("tells no old counts once they are off, and asks a hub that stopped keeping them once an hour", async () => {
+    const w = await world(0)
+    w.kept.counts = counted(1, 3)
+    await w.go()
+    w.kept.counts = null
+    expect(await w.go(60 * MINUTE)).toEqual([])
+    expect(await w.go(60 * MINUTE)).toEqual([])
+    w.kept.counts = counted(2, 3)
+    w.hub.takesCounts = false
+    expect((await w.go(MINUTE)).map((r) => r.counts)).toEqual([counted(2, 3)])
+    expect(w.t.countsFault().orNull()).toBe("the hub doesn't take the counts")
+    for (let i = 1; i < 60; i++) expect([i, await w.go(MINUTE)]).toEqual([i, []])
+    expect((await w.go(MINUTE)).map((r) => r.counts)).toEqual([counted(2, 3)])
   })
   it("tells the counts at once to another hub than the one that didn't take them", async () => {
     const w = await world(0)
