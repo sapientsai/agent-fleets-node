@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.5.1, 2027-01-01
 
 - Changed: the counts are told again each hour though none changed, so a hub can show that the node still counts. That is one more request an hour at most, with the same numbers and a new `at`. The contract is as it was.
 
