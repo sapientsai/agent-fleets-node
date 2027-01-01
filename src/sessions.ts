@@ -1,8 +1,9 @@
 /**
- * Counts the sessions that the agent programs have here. A session's file holds a whole conversation, so none is ever opened: all of
- * this comes from the names of folders and files, and from their `lstat`.
+ * Counts the sessions that the agent programs have here. A session's file holds a whole conversation, so none is opened here: all of
+ * this comes from the names of folders and files, and from their `lstat`. Only `src/session-index.ts` opens them, and only when the
+ * owner turned that on. It finds them with this look, so that the two can't differ in which files they take.
  */
-import type { Dirent } from "node:fs"
+import type { Dirent, Stats } from "node:fs"
 import { lstat, stat } from "node:fs/promises"
 import { join } from "node:path"
 
@@ -16,6 +17,8 @@ import { entriesOf, folderFault, inTurn, type Looking, ownUid, watch } from "./l
 
 export type SessionLimits = { readonly folders: number; readonly files: number; readonly ms: number }
 export const SESSION_LIMITS: SessionLimits = { folders: 2000, files: 50_000, ms: 10_000 }
+/** The programs whose sessions it finds. */
+export const SESSION_AGENTS: ReadonlyArray<string> = ["claude", "codex"]
 /** Year, month and day. */
 const MOST_DEPTH = 3
 
@@ -31,6 +34,9 @@ export type SessionLook = {
   readonly whole: ReadonlyArray<string>
 }
 
+/** A file that was counted, and which program's it is. */
+export type SessionFile = { readonly agent: string; readonly path: string; readonly stats: Stats }
+
 export const lookAtSessions = (
   at: number,
   home: string,
@@ -41,12 +47,15 @@ export const lookAtSessions = (
     uid = ownUid(),
     lookAt = lstat,
     follow = stat,
+    saw = () => undefined,
   }: {
     readonly limits?: SessionLimits
     readonly uid?: number
     readonly lookAt?: LookAt
     /** Only for the folder that holds all of them, which may be a link. */
     readonly follow?: LookAt
+    /** Called for each file that counts. */
+    readonly saw?: (file: SessionFile) => void
   } = {},
 ): Looking<SessionLook> => {
   const { goesOn: isOn, say, why, isLate, until } = watch(limits.ms, mayGoOn, stop)
@@ -84,7 +93,7 @@ export const lookAtSessions = (
       () => isGood.get() && goesOn(),
     )
   }
-  const add = async (tally: Ref<Tally>, path: string): Promise<boolean> => {
+  const add = async (agent: string, tally: Ref<Tally>, path: string): Promise<boolean> => {
     if (isOver(files, limits.files, "session files")) return false
     return (await Try.fromPromise(lookAt(path))).fold(
       (e) => {
@@ -95,11 +104,12 @@ export const lookAtSessions = (
       (s) => {
         const { count, bytes, firstAt, lastAt } = tally.get()
         const changedAt = Math.floor(s.mtimeMs)
-        if (s.uid === uid && s.isFile())
-          tally.set({
-            ...{ count: count + 1, bytes: bytes + s.size },
-            ...{ firstAt: Math.min(firstAt, changedAt), lastAt: Math.max(lastAt, changedAt) },
-          })
+        if (s.uid !== uid || !s.isFile()) return true
+        tally.set({
+          ...{ count: count + 1, bytes: bytes + s.size },
+          ...{ firstAt: Math.min(firstAt, changedAt), lastAt: Math.max(lastAt, changedAt) },
+        })
+        saw({ agent, path, stats: s })
         return true
       },
     )
@@ -115,6 +125,7 @@ export const lookAtSessions = (
     )
   /** The session files in a folder, and in those below it, down to so many. A link is neither a file nor a folder here. */
   const tallyIn = (
+    agent: string,
     tally: Ref<Tally>,
     dir: string,
     isSession: (file: string) => boolean,
@@ -122,9 +133,9 @@ export const lookAtSessions = (
   ): Promise<boolean> =>
     each(dir, async (entry) => {
       const path = join(dir, entry.name)
-      if (entry.isFile() && isSession(entry.name)) return add(tally, path)
+      if (entry.isFile() && isSession(entry.name)) return add(agent, tally, path)
       if (down === 0 || !entry.isDirectory()) return true
-      return !(await isMine(path)) || tallyIn(tally, path, isSession, down - 1)
+      return !(await isMine(path)) || tallyIn(agent, tally, path, isSession, down - 1)
     })
   /** A count that is not whole would be a wrong one, so it is not kept. */
   const count = async (
@@ -134,7 +145,7 @@ export const lookAtSessions = (
     down: number,
   ): Promise<void> => {
     const tally = Ref(NONE)
-    const isGood = await tallyIn(tally, dir, isSession, down)
+    const isGood = await tallyIn(name.slice(0, name.indexOf("/")), tally, dir, isSession, down)
     if (isGood && !isLate() && tally.get().count > 0) found.set(found.get().add({ name, ...tally.get() }))
   }
   /** The folder that holds them all, when it is there and this user's. */

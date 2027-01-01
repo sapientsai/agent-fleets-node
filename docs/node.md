@@ -157,7 +157,8 @@ Then start the node again. The release of the system is still told, because ther
 - **`toolDirs`** names at most 8 more folders to look for tools in, each by its full path. `~` is not one. One that isn't right is passed over, and `fleet-node status` names it. See below.
 - **`repoDirs`** names at most 8 folders to look for git clones in, each by its full path. Without it, none is looked for. See below.
 - **`agentSetup`** is on when it is left out. The node then keeps which rule files, skills, commands, plugins and tool servers the agent programs `claude` and `codex` have, by name and hash. The names and hashes stay on this machine. See below.
-- **`agentSessions`** is on when it is left out. The node then keeps how many sessions each agent program has, in which projects, and when the last one was active. It opens no session. The hub is told no more than how many. See below.
+- **`agentSessions`** is on when it is left out. The node then keeps how many sessions each agent program has, in which projects, and when the last one was active. To count them it opens none. The hub is told no more than how many. See below.
+- **`sessionIndex`** is **off** when it is left out. With `true` the node also reads the sessions, and keeps numbers, ids and times of each on this machine. It needs `inventory` and `agentSessions` on. The hub is told nothing of it. See below. 0.5.1 doesn't know this key. It passes over it, and its `status` names it.
 - **`agentRunning`** is on when it is left out. The node then notes every 5 minutes which agent programs run, how many of each, since when, and in which folders. It keeps no word of what they were started with. The hub is told no more than how many. See below.
 - **`counts`** is on when it is left out. The hub is then told how many there are of what is only kept here: git clones, what the agent programs have, their sessions, and how many run. Never which. See below. 0.4.0 doesn't know this key. It passes over it, and its `status` names it.
 - **`heal`** is the list of rules by which the machine mends itself. See below.
@@ -292,7 +293,7 @@ The node keeps which rule files, skills, commands, subagents, plugins and tool s
 
 The node keeps in which projects `claude` and `codex` have sessions, how many, and when the last one was active. **It is on unless you turn it off** with `{ "localVersion": 1, "agentSessions": false }` in `local.json`. Then start the node again: these go from the list, and the changes of before stay in the file.
 
-**No session is ever opened, and no name, size or time of one ever leaves this machine.** The hub is told how many there are, and in how many folders, unless `"counts"` is `false`. The file of a session holds a whole conversation. The node only asks the system for the names of folders and files, and for how large each file is and when it last changed.
+**No session is opened unless you turn `sessionIndex` on, and then nothing that is read from one leaves this machine.** To count them, the node opens none. No name, size or time of one leaves this machine either. The hub is told how many there are, and in how many folders, unless `"counts"` is `false`. The file of a session holds a whole conversation. For the count, the node only asks the system for the names of folders and files, and for how large each file is and when it last changed.
 
 - **For `claude`** each folder in `.claude/projects` is one thing, such as `claude/-srv-shop`. The program makes that name from the path of the project, and the node keeps it as it is. The files `*.jsonl` right in that folder are counted, and nothing below it, such as the work of subagents.
 - **For `codex`** there is one thing for all projects, `codex/sessions`: the files `rollout-*.jsonl` in `.codex/sessions`, up to 3 folders down. To say which project one belongs to, it would have to be opened.
@@ -303,6 +304,32 @@ The node keeps in which projects `claude` and `codex` have sessions, how many, a
 - **How much:** at most 2,000 folders of projects, 50,000 files and 10 seconds. When a limit is reached or a folder can't be read, nothing of that program counts as gone, and `fleet-node status` says why. It also says how many sessions are here in all.
 
 `fleet-node inventory --kind agent-sessions` shows them, the last active first.
+
+### What is in the sessions, in numbers
+
+**This is off. Nothing is read until you turn it on** with `{ "localVersion": 1, "sessionIndex": true }` in `local.json`, and start the node again. Then the node opens the sessions that it counts, those of `claude` and `codex`, and keeps one row for each in `sessions.db`. **Nothing of it leaves this machine:** the hub is sent the same requests as without it. Turned off again, the node takes `sessions.db` away when it starts.
+
+**What is kept of a session:**
+
+- which agent program it is of, and its own id there (`id`)
+- the folder and the branch that it named last (`folder`, `branch`), and the git clone that the folder is in, when the node found that one (`clone`)
+- when it began and when something last happened (`startedAt`, `lastAt`), from the times in its lines
+- how many requests a person typed (`asked`). A command such as `/clear` is none, and nor is what another program or agent sent
+- who did the last thing (`last`): `person` or `program` asked for something, `said` is the agent that spoke, `call` is a tool that was asked for and gave nothing back yet, `result` is a tool that did, and `stopped` is a person who cut the agent off
+- whether a person or a program started it (`startedBy`), as far as the agent program says. A person at a prompt and another program that types at one look the same
+- the tokens of each model (`tokens`): `input`, `output`, `cacheRead`, and what was written to the cache for 5 minutes, for 1 hour, or with no word of how long (`cacheWrite5m`, `cacheWrite1h`, `cacheWrite`). No prices
+- how many of its lines were passed over: too long, or no JSON (`tooLong`, `broken`).
+
+**What is never kept or shown:** what anybody said or typed, what went into a tool or came out of it, what is in a file, a title, or a summary. To tell who a text is from, the node looks at its first words, and then lets go of them. The file's own name and place are kept only as a hash.
+
+- **A reply counts once,** however many lines it is on. What a helper of the agent used counts when it is in the same file. Helpers with a file of their own are not read.
+- **Copied lines don't count.** `claude` can put the lines of another session into a new one. Those with no version are passed over, and a session with nothing else has no times. Copies that look like new lines count in both. The same goes for `codex`.
+- **You must own the file,** and it can't be a link. When another file is put in its place just before it is opened, it isn't read.
+- **When:** every 5 minutes, and only what is new. It doesn't run while a job or a command does, or while the version is on trial. When there is more to read, the next look comes a minute later, with the newest first. So the first fill of 2 GB takes about 20 minutes, with a second or two of work in each.
+- **How much:** a look reads at most 128 MB and 10 seconds. A line over 8 MB is passed over. At most 10,000 sessions are kept, the newest, and 8 models of each: what more there are stand together under `null`. When `sessions.db` reaches 48 MB, nothing more is written.
+- **A line counts once it has ended.** A file that was written anew is read again from its start.
+
+`fleet-node sessions` shows them, the last active first. It shows 20, and more with `--limit <number>`. `--json` has all that is kept. `fleet-node status` says whether this is on, how many of the files were read, and why not all were.
 
 ### Which agent programs run now
 
@@ -478,6 +505,7 @@ It needs the launcher, so first [keep it running](#keep-it-running). What a pers
 | `~/.config/fleet-node/local.json`          | What this machine does of its own accord                                                              |
 | `~/.local/share/fleet-node/history.db`     | How busy this machine was. SQLite puts two more files beside it. Stop the node before you delete them |
 | `~/.local/share/fleet-node/inventory.db`   | What this machine has, and when that changed. SQLite does the same here                               |
+| `~/.local/share/fleet-node/sessions.db`    | Numbers, ids and times of the sessions. There only with `sessionIndex` on                             |
 | `~/.local/state/fleet-node/audit.jsonl`    | Each order that was taken or refused, each fix of a rule, and what came of it                         |
 | `~/.local/state/fleet-node/claims/`        | One small file for each order of the last 48 hours, so only one node runs it                          |
 | `~/.local/state/fleet-node/outbox.json`    | Results that the hub does not have yet                                                                |
@@ -493,7 +521,7 @@ It needs the launcher, so first [keep it running](#keep-it-running). What a pers
 - **Nobody else may be able to change these folders.** `~/.config/fleet-node`, `~/.local/state/fleet-node` and its `claims/`, and
   `~/.local/lib/fleet-node` and its `versions/` must be real folders and not links, be yours, and be closed to writes by others. If not, `run` and `join` stop before they read, write or
   send anything, and say what to do. A running node doesn't check again until it is started again. `~/.local/share/fleet-node` is held to
-  the same, but a fault there only turns the history and the inventory off.
+  the same, but a fault there only turns the history, the inventory and the index of the sessions off.
 - **The folders above them are not checked,** such as your home folder. Whoever can change those can swap these.
 - **With no audit line, nothing runs.** When the log can't be written, or has a line in the middle that can't be read, the node takes
   no orders until it is started again. It still sends its readings. `fleet-node status` says why.

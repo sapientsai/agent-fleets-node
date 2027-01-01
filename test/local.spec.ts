@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs"
 
 import { describe, expect, it } from "vitest"
 
-import { loadLocal, localIn, localPath } from "../src/local"
+import { isIndexed, loadLocal, localIn, localPath } from "../src/local"
 import { places, put } from "./fixture"
 
 const written = (text: string, mode = 0o600) => {
@@ -14,6 +14,16 @@ const written = (text: string, mode = 0o600) => {
 }
 
 describe("local.json", () => {
+  it("has the sessions read only when it says so, and only among those that are counted", () => {
+    const isOn = (more: object) => isIndexed(localIn({ localVersion: 1, ...more }).orThrow())
+    expect([isOn({}), isOn({ sessionIndex: false }), isOn({ sessionIndex: true })]).toEqual([false, false, true])
+    expect(isOn({ sessionIndex: true, inventory: false })).toBe(false)
+    expect(isOn({ sessionIndex: true, agentSessions: false })).toBe(false)
+    for (const no of ["yes", 1, null])
+      expect(localIn({ localVersion: 1, sessionIndex: no }).swap().orThrow().message).toBe(
+        "sessionIndex must be true or false",
+      )
+  })
   it("is not needed: then history, tools and inventory are on, and there are no rules", () => {
     const p = places()
     expect(loadLocal(p).orThrow()).toEqual({
@@ -23,6 +33,7 @@ describe("local.json", () => {
         inventory: true,
         agentSetup: true,
         agentSessions: true,
+        sessionIndex: false,
         agentRunning: true,
         counts: true,
         toolDirs: [],
@@ -66,6 +77,7 @@ describe("local.json", () => {
         inventory: true,
         agentSetup: true,
         agentSessions: true,
+        sessionIndex: false,
         agentRunning: true,
         counts: true,
         repoDirs: [],

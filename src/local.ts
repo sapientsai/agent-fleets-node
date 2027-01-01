@@ -17,6 +17,8 @@ export type Local = {
   readonly agentSetup: boolean
   /** Whether their sessions are counted. */
   readonly agentSessions: boolean
+  /** Whether they are also read, for numbers and ids that stay on this machine. It needs `inventory` and `agentSessions` too. */
+  readonly sessionIndex: boolean
   /** Whether it is noted which of them run now. */
   readonly agentRunning: boolean
   /** Whether the hub is told how many of these there are. Never which. */
@@ -41,6 +43,7 @@ const NO_FILE: Local = {
   inventory: true,
   agentSetup: true,
   agentSessions: true,
+  sessionIndex: false,
   agentRunning: true,
   counts: COUNTS_UNLESS_SAID,
   toolDirs: [],
@@ -57,6 +60,7 @@ const KEYS = [
   "inventory",
   "agentSetup",
   "agentSessions",
+  "sessionIndex",
   "agentRunning",
   "counts",
   "toolDirs",
@@ -94,6 +98,7 @@ export const localIn = (v: unknown): Either<Error, Local> => {
     inventory = true,
     agentSetup = true,
     agentSessions = true,
+    sessionIndex = false,
     agentRunning = true,
     counts = COUNTS_UNLESS_SAID,
     toolDirs = [],
@@ -104,6 +109,7 @@ export const localIn = (v: unknown): Either<Error, Local> => {
     return Left(new Error("history, tools and inventory must be true or false"))
   if (typeof agentSetup !== "boolean") return Left(new Error("agentSetup must be true or false"))
   if (typeof agentSessions !== "boolean") return Left(new Error("agentSessions must be true or false"))
+  if (typeof sessionIndex !== "boolean") return Left(new Error("sessionIndex must be true or false"))
   if (typeof agentRunning !== "boolean") return Left(new Error("agentRunning must be true or false"))
   if (typeof counts !== "boolean") return Left(new Error("counts must be true or false"))
   if (!Array.isArray(heal)) return Left(new Error("heal must be a list"))
@@ -112,11 +118,13 @@ export const localIn = (v: unknown): Either<Error, Local> => {
     // One that is no plain name could move a cursor, so it is not told.
     .map((k) => (PLAIN.test(k) ? k : "one that is no plain name"))
   return Right({
-    ...{ history, tools, inventory, agentSetup, agentSessions, agentRunning, counts, heal, unknown },
+    ...{ history, tools, inventory, agentSetup, agentSessions, sessionIndex, agentRunning, counts, heal, unknown },
     ...toolDirsIn(toolDirs),
     ...repoDirsIn(repoDirs),
   })
 }
+/** The sessions are read only among those that are counted. */
+export const isIndexed = (l: Local): boolean => l.sessionIndex && l.inventory && l.agentSessions
 export const localPath = (places: Places): string => join(places.config, "local.json")
 export const loadLocal = (places: Places): Either<Error, Local> =>
   readOwnIfThere(localPath(places), false)

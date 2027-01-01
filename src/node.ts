@@ -32,6 +32,8 @@ import {
   type SyncAnswer,
   syncAnswerIn,
 } from "./contract"
+import { dropDb } from "./database"
+import { readItems, REPO } from "./facts"
 import { because, type Places, replaceOwn } from "./files"
 import { type Healing, type HealStatus, openHealing, rulesIn } from "./heal"
 import type { Verb } from "./helper"
@@ -39,13 +41,15 @@ import { type History, noHistory, openHistory, WRITE_EVERY_MS } from "./history"
 import { ask, LIMIT_MS } from "./hub"
 import { type Keeper, noInventory, openInventory } from "./inventory"
 import { type Ended, runJob } from "./job"
-import { loadLocal, type Local } from "./local"
+import { isIndexed, loadLocal, type Local } from "./local"
 import { log } from "./log"
 import { loadOutbox, saveOutbox } from "./outbox"
 import { askForSwitch, loadPointer, type Pointer } from "./pointer"
 import { type Job, loadPolicy, mayDo, type Policy } from "./policy"
 import { helperVersion, isUpdating, ROOT_TOOLS, rootFault, type RootTools, runRoot } from "./root"
 import { lookAtRunning, type ProcessSource, RUNNING_LIMITS, type RunningLimits } from "./running"
+import { openSessions, type Sessions, SESSIONS_DB } from "./session-db"
+import { INDEX_LIMITS, type IndexLimits, type IndexState, lookIntoSessions, NO_INDEX } from "./session-index"
 import { lookAtSessions, SESSION_LIMITS, type SessionLimits } from "./sessions"
 import { lookAtSetup, SETUP_LIMITS, type SetupLimits } from "./setup"
 import { dropVersion, FETCH_MS, keepOnly, stage } from "./stage"
@@ -83,6 +87,10 @@ export type Limits = {
   /** How often it is noted which agent programs run, and how much one look may take. */
   readonly runningMs: number
   readonly running: RunningLimits
+  /** How often the sessions are read, how soon again when there is more to read, and how much one look may take. */
+  readonly indexMs: number
+  readonly indexSoonMs: number
+  readonly index: IndexLimits
 } & TellingLimits
 export const LIMITS: Limits = {
   ...{ updateMs: OS_UPDATE_MOST_MS, commandMs: RUN_COMMAND_MOST_MS, graceMs: 30_000 },
@@ -90,6 +98,7 @@ export const LIMITS: Limits = {
   ...{ historyMs: WRITE_EVERY_MS, toolsMs: 6 * 60 * 60_000, firstLookMs: 60_000 },
   ...{ clonesMs: 60 * 60_000, clones: CLONE_LIMITS, setup: SETUP_LIMITS, sessions: SESSION_LIMITS },
   ...{ runningMs: 5 * 60_000, running: RUNNING_LIMITS },
+  ...{ indexMs: 5 * 60_000, indexSoonMs: 60_000, index: INDEX_LIMITS },
   ...TELLING_LIMITS,
 }
 
@@ -132,6 +141,17 @@ export type NodeStatus = Wire<{
     readonly counts?: { readonly notTold: string | null }
   }
   readonly history?: { readonly kept: number; readonly off: string | null; readonly notTold: string | null }
+  /**
+   * How many session files there are, how many of them were read, how many of their lines were passed over, and why the last look could
+   * not finish. Not there unless the owner turned it on. 0.5.1 doesn't know it.
+   */
+  readonly sessionIndex?: {
+    readonly files: number
+    readonly indexed: number
+    readonly tooLong: number
+    readonly broken: number
+    readonly why: string | null
+  }
 }>
 export const statusPath = (places: Places): string => join(places.state, "status.json")
 
@@ -273,6 +293,11 @@ export const openNode = ({
   const nextSessions = Ref(0)
   const lookingAtRunning = Ref(None<Promise<void>>())
   const nextRunning = Ref(0)
+  /** The index of the sessions, or why there is none. It is opened with the first look, and only when the owner turned it on. */
+  const index = Ref(None<Either<Error, Sessions>>())
+  const indexNow = Ref(None<IndexState>())
+  const lookingAtIndex = Ref(None<Promise<void>>())
+  const nextIndex = Ref(0)
   /** The rules, or why there are none that count. */
   const healing = Ref(None<Either<Error, Healing>>())
   /** Runs one of a rule's jobs as the one thing that runs, so that an order that comes meanwhile waits its turn. */
@@ -461,6 +486,50 @@ export const openNode = ({
     lookingAtRunning.set(Option(noted.then(() => undefined)))
     void Promise.all([noted, over]).then(() => lookingAtRunning.set(None()))
   }
+  const openIndex = (): Either<Error, Sessions> => {
+    const made = index
+      .get()
+      .getOrElse(() =>
+        openSessions(places, (text) => log.warn(text)).tapLeft((e) =>
+          log.warn(`no session is read until the next start: ${e.message}`),
+        ),
+      )
+    index.set(Option(made))
+    return made
+  }
+  const readSessionsNow = (store: Sessions): Hourly => {
+    const clones = readItems(places)
+      .toOption()
+      .map((items) => items.filter((i) => i.kind === REPO).map((i) => i.name))
+    const { look, over } = lookIntoSessions({
+      ...{ at: now(), home: homeNow(), store, clones, mayGoOn: mayLook, stop: noMoreTools.signal },
+      limits: limits.index,
+    })
+    const noted = look.then((seen) => {
+      // What it read before something else began is kept, and counts.
+      const why = Option("something else began, so it goes on after that")
+      indexNow.set(seen.orElse(() => indexNow.get().map((before) => ({ ...before, ...store.count(), why }))))
+      return seen.isSome()
+    })
+    return { noted, over }
+  }
+  /** Reads the sessions, only when the owner turned that on. Beside the other looks, since it can take many turns. No hub hears of it. */
+  const noteSessions = (): void => {
+    if (performance.now() - beganAt < limits.firstLookMs) return
+    if (lookingAtIndex.get().isSome() || !mayLook() || !local.get().exists(isIndexed)) return
+    openIndex().fold(
+      (e) => indexNow.set(Option({ ...NO_INDEX, why: Option(e.message) })),
+      (store) => {
+        const { noted, over } = whenDue("the sessions", nextIndex, limits.indexMs, () => readSessionsNow(store))
+        const begun = noted.then(() => {
+          const soon = performance.now() + limits.indexSoonMs
+          if (indexNow.get().exists((s) => s.isMore)) nextIndex.set(Math.min(nextIndex.get(), soon))
+        })
+        lookingAtIndex.set(Option(begun))
+        void Promise.all([begun, over]).then(() => lookingAtIndex.set(None()))
+      },
+    )
+  }
   /**
    * The same for git clones, then for what the agent programs are set up with, and then for their sessions. A hub hears only how many
    * there are of each. With no folder named, the first only takes out the clones of before.
@@ -536,6 +605,9 @@ export const openNode = ({
     if (local.get().exists((l) => !l.agentSetup)) withInventory((i) => i.forgetSetup())
     if (local.get().exists((l) => !l.agentSessions)) withInventory((i) => i.forgetSessions())
     if (local.get().exists((l) => !l.agentRunning)) withInventory((i) => i.forgetRunning())
+    // Nothing that was read from a session stays when its owner no longer wants it.
+    if (local.get().exists((l) => !isIndexed(l)))
+      dropDb(places, SESSIONS_DB).tapLeft((e) => log.warn(`${SESSIONS_DB} can't be taken away: ${e.message}`))
     healing.set(
       Option(
         Try(startHealing).fold<Either<Error, Healing>>(
@@ -947,6 +1019,10 @@ export const openNode = ({
         () => ({}),
         (heal) => ({ heal }),
       ),
+      ...indexNow.get().fold(
+        () => ({}),
+        ({ isMore: _, why: notAll, ...read }) => ({ sessionIndex: { ...read, why: notAll.orNull() } }),
+      ),
     }
     void replaceOwn(statusPath(places), status, false).tapLeft((e) =>
       log.warn(`status.json can't be written: ${e.message}`),
@@ -987,6 +1063,7 @@ export const openNode = ({
     lookAnyway()
     lookHourly()
     noteRunning()
+    noteSessions()
     withHealing((h) => h.next())
   }
   const syncOnce = async (): Promise<void> => {
@@ -1013,6 +1090,7 @@ export const openNode = ({
     noMoreTools.abort()
     withHistory((h) => h.close())
     withInventory((i) => i.close())
+    index.get().forEach((made) => made.forEach((i) => i.close()))
     ownUpdate.get().forEach((letGo) => letGo())
     await running.get().foldAsync(
       () => undefined,
@@ -1025,6 +1103,7 @@ export const openNode = ({
     await lookingAtTools.get().getOrElse(() => Promise.resolve())
     await lookingHourly.get().getOrElse(() => Promise.resolve())
     await lookingAtRunning.get().getOrElse(() => Promise.resolve())
+    await lookingAtIndex.get().getOrElse(() => Promise.resolve())
   }
   start()
   void policyNow()
