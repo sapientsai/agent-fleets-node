@@ -9,7 +9,8 @@ import { isShownPath } from "./find"
 
 /**
  * Who did the last thing. `person` and `program` asked for something, `said` is the agent that spoke, `call` is a tool that it asked
- * for and that gave nothing back yet, `result` is one that did, and `stopped` is a person who cut the agent off.
+ * for and that gave nothing back yet, `result` is one that did, and `stopped` is a person who cut the agent off. For `antigravity` that
+ * can have been a limit of time, and a `person` a program.
  */
 export type Who = "person" | "program" | "said" | "call" | "result" | "stopped"
 type Amounts = {
@@ -376,7 +377,35 @@ const codexLine = (r: Reading, line: Fields, limits: LineLimits): Reading => {
   return doneBy(seenIn(r, { at }), codexItem(r, payload))
 }
 
-const READERS = List.of({ agent: "claude", read: claudeLine }, { agent: "codex", read: codexLine })
+/**
+ * A tool that was cancelled gave back that it was, and the agent can go on after it. Only a reply that was is the end of the work. It
+ * can have been a person or a limit of time: the file doesn't say.
+ */
+const antigravityWho = ({ type, status, tool_calls: calls }: Fields): Option<Who> => {
+  if (type === "USER_INPUT") return Option<Who>("person")
+  if (type === "GENERIC") return Option<Who>("result")
+  if (type !== "PLANNER_RESPONSE") return None()
+  return Option<Who>(status === "CANCELED" ? "stopped" : partsIn(calls).length > 0 ? "call" : "said")
+}
+/** Its lines don't say which session this is. So the id is there before the first one, and is in the name of each reply. */
+const antigravityLine = (r: Reading, line: Fields, limits: LineLimits): Reading => {
+  const { type, step_index: step } = line
+  const seen = doneBy(seenIn(r, { at: timeIn(line.created_at, limits.latest) }), antigravityWho(line))
+  if (type !== "PLANNER_RESPONSE" || typeof step !== "number" || !Number.isSafeInteger(step) || step < 0) return seen
+  const spent: ModelTokens = {
+    ...{ model: modelIn(line.model).orNull(), ...NOTHING },
+    // Here the input has nothing in it of what was read from the cache.
+    ...{ input: tokensIn(line.input_tokens), output: tokensIn(line.output_tokens) },
+    cacheRead: tokensIn(line.cache_read_tokens),
+  }
+  return withReply(seen, `${r.facts.id ?? ""}/${step}`, [spent], limits)
+}
+
+const READERS = List.of(
+  { agent: "claude", read: claudeLine },
+  { agent: "codex", read: codexLine },
+  { agent: "antigravity", read: antigravityLine },
+)
 /** What is known after one more line. One that is no JSON is counted, and an empty one is nothing. */
 export const afterLine = (agent: string, r: Reading, text: string, limits: LineLimits): Reading => {
   if (text === "") return r

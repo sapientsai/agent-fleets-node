@@ -277,7 +277,8 @@ describe("the next look", () => {
     await w.look()
     w.store.close()
     const db = new DatabaseSync(dbPath(w.p, "sessions.db"))
-    db.exec("UPDATE file SET reader = 0, asked = 77")
+    // The number of 0.6.0, which did not know all that this one does.
+    db.exec("UPDATE file SET reader = 2, asked = 77")
     db.close()
     const store = openSessions(w.p, w.warn).orThrow()
     await w.look({}, { store })
@@ -596,8 +597,7 @@ describe("the limits", () => {
   })
   it("keep what was read when something else begins", async () => {
     const w = world({ [`${P}/one.jsonl`]: MANY })
-    let blocks = 0
-    const { look, over } = w.ask({ block: 400 }, { mayGoOn: () => blocks++ < 12 })
+    const { look, over } = w.ask({ block: 400 }, { mayGoOn: () => (w.opened[0]?.from.length ?? 0) < 4 })
     expect((await look).isNone()).toBe(true)
     await over
     const some = w.row("one")!.asked
@@ -735,8 +735,10 @@ describe("the node", () => {
     await again.close()
   })
   it("sends the same requests with the index on and off", async () => {
-    const sent = async (more: object) => {
-      const w = await node({ ...RECENT, ...WITH_HELPERS }, more)
+    const AGY = ".gemini/antigravity-cli/brain/agy/.system_generated/logs/transcript.jsonl"
+    const sent = async (more: object, others: Files = {}) => {
+      const w = await node({ ...RECENT, ...WITH_HELPERS, ...others }, more)
+      const all = Object.keys(others).length + 2
       const n = openNode({
         ...{ places: w.p, systemDirs: [], processes: noProcesses(), now: () => NOW },
         read: (host) => Promise.resolve({ ...reading(host), at: NOW }),
@@ -744,7 +746,7 @@ describe("the node", () => {
       })
       await until(n, () => {
         expect(w.hub.histories.some((h) => h.counts?.rows.some((r) => r.total === 1))).toBe(true)
-        expect(existsSync(dbIn(w.p)) && readSessions(w.p, 9).exists((l) => l.all === 2)).toBe("sessionIndex" in more)
+        expect(existsSync(dbIn(w.p)) && readSessions(w.p, 9).exists((l) => l.all === all)).toBe("sessionIndex" in more)
       })
       await someSyncs(n)
       await n.close()
@@ -752,11 +754,16 @@ describe("the node", () => {
       const bodies = w.hub.histories.map((h) => JSON.stringify({ ...h, epoch: "" }))
       return { bodies: new Set(bodies), syncs: new Set(w.hub.seen.map((s) => JSON.stringify(s))) }
     }
-    const [off, on] = [await sent({}), await sent(ON)]
-    expect(on.syncs).toEqual(off.syncs)
-    expect([...on.bodies].toSorted()).toEqual([...off.bodies].toSorted())
-    for (const body of [...on.bodies, ...on.syncs])
-      for (const word of [SECRET, "/srv", "model-a", CODEX, "sessionIndex"]) expect(body).not.toContain(word)
+    const off = await sent({})
+    // The hub is not told how many sessions of antigravity there are either.
+    const line = json({ step_index: 0, type: "USER_INPUT", created_at: at(0), content: SECRET })
+    for (const on of [await sent(ON), await sent(ON, { [AGY]: line })]) {
+      expect(on.syncs).toEqual(off.syncs)
+      expect([...on.bodies].toSorted()).toEqual([...off.bodies].toSorted())
+      for (const body of [...on.bodies, ...on.syncs])
+        for (const word of [SECRET, "/srv", "model-a", CODEX, "sessionIndex", "antigravity"])
+          expect(body).not.toContain(word)
+    }
   })
   it("takes no wrong words for the command", async () => {
     const p = places()
