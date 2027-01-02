@@ -22,6 +22,7 @@ import {
   HOLDS,
   jobOrder,
   joined,
+  PATIENT,
   places,
   put,
   reading,
@@ -30,6 +31,7 @@ import {
   textOf,
   writePolicy,
 } from "./fixture"
+import { until } from "./home"
 
 const MINUTE = 60_000
 const rule: Rule = {
@@ -87,8 +89,10 @@ describe("a node with a rule", () => {
   it("runs the fix after a failed check, writes it down first, and tells the hub how it is doing", async () => {
     const w = await world()
     put(w.at("mends"), "")
+    const told = () => w.hub.histories.flatMap((r) => (r.heal === null ? [] : [r.heal as ReadonlyArray<HealState>]))
+    const hears = (times: number) => until(n, () => expect(told()).toHaveLength(times))
     const n = w.open()
-    await n.sync()
+    await hears(1)
     await w.later(n)
     expect(w.ran()).toBe("check fix")
     expect(w.lines()).toEqual([
@@ -98,11 +102,12 @@ describe("a node with a rule", () => {
     ])
     await w.later(n)
     expect(w.ran()).toBe("check fix check")
+    await hears(2)
     await w.later(n)
+    await hears(3)
     await n.close()
-    const told = w.hub.histories.flatMap((r) => (r.heal === null ? [] : [r.heal as ReadonlyArray<HealState>]))
     const how = { name: "web", failures: 0, ranToday: 1, lastRanAt: expect.any(Number) }
-    expect(told).toEqual([[], [{ ...how, state: "failing" }], [{ ...how, state: "ok" }]])
+    expect(told()).toEqual([[], [{ ...how, state: "failing" }], [{ ...how, state: "ok" }]])
     expect(JSON.stringify(w.hub.histories)).not.toContain("web-")
     expect((await call(w.p, "status")).out).toContain(
       "heal      web: ok, failed checks in a row: 0, fixes in the last 24 hours: 1",
@@ -163,7 +168,7 @@ describe("a node with a rule", () => {
     await n.sync()
     vi.mocked(performance.now).mockReturnValue(1e12)
     await n.sync()
-    await vi.waitFor(() => expect(w.ran()).toBe("check fix"), 10_000)
+    await vi.waitFor(() => expect(w.ran()).toBe("check fix"), PATIENT)
     writePolicy(w.p, w.jobs)
     const order = jobOrder("web-up")
     w.hub.orders.push(order)

@@ -12,7 +12,7 @@ import { batchBytes } from "../src/contract"
 import { placesIn } from "../src/files"
 import { batches } from "../src/fixtures"
 import { LAUNCHER_VERSION } from "../src/launcher"
-import { fakeHub, joined, spawnGroup, tempHome } from "./fixture"
+import { fakeHub, joined, PATIENT, spawnGroup, tempHome } from "./fixture"
 
 const BUNDLED = ["fleet-collector", "functype", "functype-log"]
 type Package = Readonly<Record<"name" | "version" | "license", string>> & {
@@ -148,7 +148,7 @@ describe("what is built", () => {
     const child = spawn(process.execPath, [join(dist, "cli.js"), "run"], { cwd: home, env: { HOME: home } })
     const over = new Promise((done) => child.once("exit", done))
     try {
-      await vi.waitFor(() => expect(hub.seen).not.toEqual([]), 15_000)
+      await vi.waitFor(() => expect(hub.seen).not.toEqual([]), PATIENT)
     } finally {
       child.kill("SIGTERM")
       writeFileSync(path, readFileSync("package.json", "utf8"))
@@ -187,7 +187,7 @@ describe("what is built", () => {
       child.stderr.resume()
       return { child, over, allOver }
     }
-    const synced = (n: number) => vi.waitFor(() => expect(hub.seen.length).toBeGreaterThanOrEqual(n), 15_000)
+    const synced = (n: number) => vi.waitFor(() => expect(hub.seen.length).toBeGreaterThanOrEqual(n), PATIENT)
     const first = start()
     await synced(1)
     expect(hub.seen[0]!.body.node).toMatchObject({ launcherVersion: 1, programVersion: pkg.version, update: null })

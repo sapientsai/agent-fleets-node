@@ -9,7 +9,7 @@ import { claim } from "../src/audit"
 import { placesIn, replaceOwn } from "../src/files"
 import type { Places } from "../src/files"
 import { folderFault } from "../src/folders"
-import { call, fakeHub, joined, places, refresh, tempHome, TOKEN, writePolicy } from "./fixture"
+import { call, fakeHub, joined, PATIENT, places, refresh, tempHome, TOKEN, writePolicy } from "./fixture"
 
 /** Folders that another user owns, as far as the node can see. Only root could make a real one. */
 const anothers = vi.hoisted(() => new Set<string>())
@@ -171,7 +171,7 @@ describe("a reading of this very machine", () => {
     hub.orders.push(refresh())
     const over = call(p, "run")
     try {
-      await vi.waitFor(() => expect(hub.results).toHaveLength(1), 15_000)
+      await vi.waitFor(() => expect(hub.results).toHaveLength(1), PATIENT)
     } finally {
       process.emit("SIGTERM")
     }

@@ -32,6 +32,7 @@ import {
   fakeHub,
   joined,
   noProcesses,
+  PATIENT,
   places,
   program,
   put,
@@ -41,6 +42,7 @@ import {
   textOf,
   writePolicy,
 } from "./fixture"
+import { until } from "./home"
 
 const HOUR = 60 * 60_000
 const DAY = 24 * HOUR
@@ -496,7 +498,7 @@ describe("a node that keeps what the machine has", () => {
     expect([existsSync(join(dir, "ran")), existsSync(w.p.data)]).toEqual([false, false])
     pointAt(w.p, null)
     await n.sync()
-    await vi.waitFor(() => expect(git(w.p)).toEqual(["2.1"]))
+    await vi.waitFor(() => expect(git(w.p)).toEqual(["2.1"]), PATIENT)
     await n.close()
   })
   it("keeps nothing, and says why, when local.json is no good", async () => {
@@ -530,7 +532,7 @@ describe("a node that keeps what the machine has", () => {
       const at = async (ms: number, times: number) => {
         clock.mockReturnValue(1000 + ms)
         await n.sync()
-        if (times > 0) await vi.waitFor(() => expect(git(w.p)).toEqual(["2.1"]))
+        if (times > 0) await vi.waitFor(() => expect([ran(), git(w.p)]).toEqual([times, ["2.1"]]), PATIENT)
         // Time enough for a look that should not have begun.
         await wait(150)
         expect(ran()).toBe(times)
@@ -545,7 +547,7 @@ describe("a node that keeps what the machine has", () => {
       await vi.waitFor(async () => {
         await n.sync()
         expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true)
-      })
+      }, PATIENT)
       expect(ran()).toBe(2)
       await n.close()
     } finally {
@@ -560,7 +562,7 @@ describe("a node that keeps what the machine has", () => {
       vi.waitFor(async () => {
         await n.sync()
         expect(git(w.p)).toEqual(is)
-      }, 10_000)
+      }, PATIENT)
     program(join(dir, "git"), "echo git version 2.1")
     await until(["2.1"])
     program(join(dir, "git"), "echo git version 2.2")
@@ -570,7 +572,7 @@ describe("a node that keeps what the machine has", () => {
     await vi.waitFor(async () => {
       await n.sync()
       expect(toldIn(w.hub.histories).at(-1)?.at(-1)).toMatchObject({ name: "git", there: false })
-    })
+    }, PATIENT)
     expect((await call(w.p, "inventory")).out).not.toContain("git")
     await n.close()
     // Both the inventory of now and the changes, each time that there was something new.
@@ -600,7 +602,7 @@ describe("a node that keeps what the machine has", () => {
     await vi.waitFor(async () => {
       await n.sync()
       expect(rows(w.p).map(([, name]) => name)).toEqual(["fleet-node", "release"])
-    })
+    }, PATIENT)
     await n.close()
   })
   it("syncs, takes orders and keeps samples when the inventory can't be kept", async () => {
@@ -731,11 +733,11 @@ describe("a node that tells its changes", () => {
   it("tells them once after each start, and not again when nothing changed", async () => {
     const w = await node()
     const first = w.open()
-    await syncs(first, 6)
+    await until(first, () => expect(names(w.hub.histories).at(-1)).toEqual(["fleet-node", "release"]))
     await first.close()
-    expect(names(w.hub.histories).at(-1)).toEqual(["fleet-node", "release"])
     w.hub.histories.length = 0
     const second = w.open()
+    await until(second, () => expect(names(w.hub.histories).length).toBeGreaterThan(0))
     await syncs(second, 6)
     await second.close()
     expect(names(w.hub.histories)).toEqual([["fleet-node", "release"]])
@@ -744,9 +746,11 @@ describe("a node that tells its changes", () => {
     const w = await node()
     w.hub.takesChanges = false
     const n = w.open({ toolsMs: 0 })
+    await until(n, () => expect(statusIn(w.p).inventory?.notTold).toBe("the hub doesn't take the changes"))
+    await until(n, () => expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true))
+    await until(n, () => expect(rows(w.p)).toHaveLength(2))
     await syncs(n, 6)
     expect(toldIn(w.hub.histories)).toHaveLength(1)
-    expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true)
     expect(statusIn(w.p)).toMatchObject({ why: null, history: { off: null, notTold: null }, inventory: { off: null } })
     expect((await call(w.p, "status")).out).toMatch(
       /^inventory things here now: 2, changes .*\. Not told to the hub: the hub doesn't take the changes$/m,
@@ -769,7 +773,7 @@ describe("a node that tells its changes", () => {
           .at(-1)
           ?.map((c) => c.name),
       ).toEqual(expect.arrayContaining(["claude", "aider"]))
-    }, 10_000)
+    }, PATIENT)
     await n.close()
     const here = readItems(w.p)
       .orThrow()
@@ -794,9 +798,11 @@ describe("a node that tells its changes", () => {
     left.keeper.saw(look(1, { git: "2.1" }))
     left.store.close()
     const n = w.open()
+    await until(n, () =>
+      expect(names(w.hub.histories).at(-1)).toEqual(expect.arrayContaining(["release", "fleet-node"])),
+    )
     await syncs(n, 5)
     await n.close()
-    expect(names(w.hub.histories).at(-1)).toEqual(expect.arrayContaining(["release", "fleet-node"]))
     expect(names(w.hub.histories).flat()).not.toContain("git")
     expect(git(w.p)).toEqual(["2.1"])
   })
@@ -806,9 +812,9 @@ describe("a node that tells its changes", () => {
     left.keeper.runs("0.0.1", 1)
     left.store.close()
     const n = off.open()
+    await until(n, () => expect(off.hub.histories.some((r) => r.inventory !== null)).toBe(true))
     await syncs(n, 4)
     await n.close()
-    expect(off.hub.histories.some((r) => r.inventory !== null)).toBe(true)
     expect(toldIn(off.hub.histories)).toEqual([])
     const trial = await node(Option(1))
     pointAt(trial.p, TRIAL)
@@ -816,7 +822,7 @@ describe("a node that tells its changes", () => {
     await syncs(t, 3)
     expect(trial.hub.histories).toEqual([])
     pointAt(trial.p, null)
-    await syncs(t, 3)
+    await until(t, () => expect(names(trial.hub.histories).length).toBeGreaterThan(0))
     await t.close()
     expect(names(trial.hub.histories)[0]).toEqual(["fleet-node"])
   })
@@ -832,8 +838,8 @@ describe("a node that tells its changes", () => {
       w.hub.answer = null
       res.end(JSON.stringify({ reading: "kept", orders: [] }))
     }
-    await syncs(n, 5)
-    expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true)
+    await until(n, () => expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true))
+    await until(n, () => expect(statusIn(w.p).inventory?.notTold).toMatch(/^inventory\.db: /))
     expect(toldIn(w.hub.histories)).toEqual([])
     expect(statusIn(w.p)).toMatchObject({ why: null, history: { off: null, notTold: null } })
     expect((await call(w.p, "status")).out).toMatch(/^inventory .*\. Not told to the hub: inventory\.db: /m)

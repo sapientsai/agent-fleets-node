@@ -22,6 +22,7 @@ import {
   fakeHub,
   jobOrder,
   joined,
+  PATIENT,
   places,
   program,
   put,
@@ -290,7 +291,7 @@ describe("a node that tells its history", () => {
       await n.sync()
       expect(w.hub.histories.flatMap((r) => r.samples).length).toBeGreaterThan(1)
       expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true)
-    })
+    }, PATIENT)
     await n.close()
     expect(w.hub.histories[0]?.samples).toEqual([])
     const seqs = w.hub.histories.flatMap((r) => r.samples).map((s) => (s as Sample).seq)
@@ -310,10 +311,13 @@ describe("a node that tells its history", () => {
     const w = await node(None(), "", FAST)
     w.hub.onHistory = () => null
     const n = w.open()
+    // The hub never answers the history, so each of them would wait for its whole limit of 10 seconds.
     const began = performance.now()
-    for (let i = 0; i < 3; i += 1) await n.sync()
+    await n.sync()
+    await vi.waitFor(() => expect(w.hub.histories).toHaveLength(1), PATIENT)
+    for (let i = 0; i < 2; i += 1) await n.sync()
     await n.close()
-    expect(performance.now() - began).toBeLessThan(5000)
+    expect(performance.now() - began).toBeLessThan(9500)
     expect([w.hub.seen.length, w.hub.histories.length]).toEqual([3, 1])
   })
   it("tells nothing while on trial, or while the hub doesn't take its syncs", async () => {
@@ -349,7 +353,7 @@ describe("a node that tells its history", () => {
     await vi.waitFor(async () => {
       await n.sync()
       expect(ran()).toBe(1)
-    }, 10_000)
+    }, PATIENT)
     await n.close()
   })
   it("says in `status` why the hub hasn't got it, and goes on with the rest", async () => {
@@ -359,7 +363,7 @@ describe("a node that tells its history", () => {
     await vi.waitFor(async () => {
       await n.sync()
       expect(w.statusIs()).toMatchObject({ why: null, history: { off: null, notTold: "the hub takes no history" } })
-    })
+    }, PATIENT)
     await n.close()
     expect((await call(w.p, "status")).out).toContain(
       "history   samples kept on this machine: 0. Not told to the hub: the hub takes no history",
@@ -372,7 +376,7 @@ describe("a node that tells its history", () => {
     await vi.waitFor(async () => {
       await n.sync()
       expect(w.hub.histories.some((r) => r.inventory !== null)).toBe(true)
-    })
+    }, PATIENT)
     await n.close()
     expect(w.hub.histories.flatMap((r) => r.samples)).toEqual([])
   })

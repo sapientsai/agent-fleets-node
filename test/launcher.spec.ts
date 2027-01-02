@@ -36,7 +36,7 @@ import {
   writeIn,
 } from "../src/launcher"
 import { pointerPath } from "../src/pointer"
-import { HANGS, put, spawnGroup, tempHome, textOf } from "./fixture"
+import { HANGS, PATIENT, put, spawnGroup, tempHome, textOf } from "./fixture"
 
 const POINTER = { updateVersion: 1, current: "0.1.0", previous: null, pending: null, trial: null, last: null }
 const point = (p: Places, v: unknown = POINTER): void => {
@@ -481,7 +481,7 @@ describe("the launcher as a program", () => {
     onTestFinished(endAll)
     const over = new Promise((done) => child.once("exit", (exit, signal) => done(exit ?? signal)))
     const lines = () => textOf(log).trim().split("\n")
-    const until = (line: string) => vi.waitFor(() => expect(lines()).toContain(line), 10_000)
+    const until = (line: string) => vi.waitFor(() => expect(lines()).toContain(line), PATIENT)
     return { child, over, lines, until }
   }
   it("starts the program with `run`, its own number and a channel, and passes SIGTERM on", async () => {
@@ -497,7 +497,8 @@ describe("the launcher as a program", () => {
   })
   it("starts it again when it ends", async () => {
     const w = running(`say("up"); if (process.uptime() < 0) ${HANGS}`)
-    await vi.waitFor(() => expect(w.lines()).toEqual(["up", "up"]), 10_000)
+    // It may have been started more often than that before this looks.
+    await vi.waitFor(() => expect(w.lines().slice(0, 2)).toEqual(["up", "up"]), PATIENT)
     w.child.kill("SIGINT")
     expect(await w.over).toBe(0)
   })

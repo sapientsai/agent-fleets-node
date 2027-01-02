@@ -207,10 +207,10 @@ describe("a look at the sessions of the agent programs", () => {
   it("ends in time also when the disk never answers", async () => {
     const lookAt = (path: string) => (path.includes("rollout") ? new Promise<never>(() => undefined) : lstat(path))
     const { look, over } = lookAtSessions(1, homeWith(FULL), () => true, never, {
-      ...{ lookAt, limits: { ...SESSION_LIMITS, ms: 200 } },
+      ...{ lookAt, limits: { ...SESSION_LIMITS, ms: 3000 } },
     })
     const { found, why, whole } = (await look).orThrow()
-    expect([found.length, why.orNull(), whole]).toEqual([2, "it took over 0.2 seconds", ["claude"]])
+    expect([found.length, why.orNull(), whole]).toEqual([2, "it took over 3 seconds", ["claude"]])
     expect(await Promise.race([over.then(() => true), wait(50, false)])).toBe(false)
     // And one that answers slowly is asked no more once the time is up.
     let asked = 0
@@ -482,10 +482,10 @@ describe("a node that looks at the sessions", () => {
           .some((i) => i.kind === "agent-rule"),
       ).toBe(true),
     )
+    await until(n, () => expect(statusIn(w.p).inventory?.off).toEqual(expect.any(String)))
     await someSyncs(n)
     await n.close()
     expect(statusIn(w.p)).toMatchObject({ why: null, history: { off: null } })
-    expect(statusIn(w.p).inventory?.off).not.toBeNull()
     expect(items(w.p)).toEqual([])
     rmSync(w.home, { recursive: true })
   })

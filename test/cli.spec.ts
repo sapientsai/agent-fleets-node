@@ -12,9 +12,11 @@ import {
   CREDENTIAL,
   events,
   fakeHub,
+  holding,
   HOLDS,
   jobOrder,
   joined,
+  PATIENT,
   places,
   put,
   script,
@@ -97,7 +99,7 @@ describe("fleet-node run", () => {
     child.stderr.on("data", (t) => err.push(String(t)))
     const over = new Promise<number | null>((done) => child.once("exit", done))
     try {
-      await vi.waitFor(() => expect(events(p)).toEqual(["started", "taken"]), 15_000)
+      await vi.waitFor(() => expect(events(p)).toEqual(["started", "taken"]), PATIENT)
     } finally {
       child.kill("SIGTERM")
     }
@@ -109,13 +111,14 @@ describe("fleet-node run", () => {
     put(join(p.state, "status.json"), "x")
     expect((await call(p, "status")).out).toContain("last sync none yet")
   })
-  /** A node with a job that takes its time to end. With a channel, it is as a launcher starts it. */
+  /** A node with a job that, once it is told to end, goes on until `letGo`. With a channel, it is as a launcher starts it. */
   const busy = async (env: Readonly<Record<string, string>>, isLaunched: boolean) => {
     const [hub, home] = [await fakeHub(), tempHome()]
     const p = joined(placesIn(home), hub.url)
-    const ready = join(home, "ready")
-    const slow = `process.on("SIGTERM", () => setTimeout(() => process.exit(), 700));
-      require("fs").writeFileSync(${JSON.stringify(ready)}, ""); setTimeout(() => {}, 180000)`
+    const [ready, told, held] = [join(home, "ready"), join(home, "told"), holding()]
+    const slow = `const t = setTimeout(() => {}, 180000);
+      process.on("SIGTERM", () => { require("fs").writeFileSync(${JSON.stringify(told)}, ""); clearTimeout(t); ${held.js} });
+      require("fs").writeFileSync(${JSON.stringify(ready)}, "")`
     writePolicy(p, { slow: script(slow, 180) })
     hub.orders.push(jobOrder("slow"))
     const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", "run"], {
@@ -124,23 +127,26 @@ describe("fleet-node run", () => {
     })
     onTestFinished(() => void child.kill("SIGKILL"))
     const over = new Promise((done) => child.once("exit", (code, signal) => done(code ?? signal)))
-    await vi.waitFor(() => expect(existsSync(ready)).toBe(true), 15_000)
+    await vi.waitFor(() => expect(existsSync(ready)).toBe(true), PATIENT)
     const twice = async (): Promise<void> => {
       child.kill("SIGINT")
-      await new Promise((go) => setTimeout(go, 200))
+      // It took the first one, and waits for its job.
+      await vi.waitFor(() => expect(existsSync(told)).toBe(true), PATIENT)
       child.kill("SIGINT")
     }
-    return { child, over, hub, p, twice }
+    return { child, over, hub, p, twice, letGo: held.letGo }
   }
   const LAUNCHED = { FLEET_NODE_LAUNCHER: "3" }
   it("tells its launcher's number, and takes a ctrl-c that comes twice for one", async () => {
-    const { over, hub, p, twice } = await busy(LAUNCHED, true)
+    const { over, hub, p, twice, letGo } = await busy(LAUNCHED, true)
     expect(hub.seen[0]!.body.node).toMatchObject({ launcherVersion: 3 })
     await twice()
+    letGo()
     expect([await over, events(p).at(-1)]).toEqual([0, "result"])
   })
   it("stops itself and its job when the channel to its launcher closes", async () => {
-    const { child, over, p } = await busy(LAUNCHED, true)
+    const { child, over, p, letGo } = await busy(LAUNCHED, true)
+    letGo()
     child.disconnect()
     expect([await over, events(p).at(-1)]).toEqual([0, "result"])
   })

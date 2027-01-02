@@ -21,8 +21,10 @@ import {
   command,
   fakeHub,
   high,
+  holding,
   joined,
   noProcesses,
+  PATIENT,
   places,
   put,
   reading,
@@ -49,7 +51,6 @@ const updateTo = (version: string, { integrity }: Packed, more: object = {}): Or
   high("update-node", { args: { version, integrity }, ...more })
 const lines = (p: Places) => readAudit(p).orThrow()
 /** What must come, comes: this is only for one that never does. So a machine that is slow for a while fails no test. */
-const PATIENT = { timeout: 30_000 }
 
 const kept = process.env[REGISTRY_ENV]
 let npm: Registry
@@ -192,12 +193,11 @@ describe("an order to update", () => {
   it("waits its turn while something else runs, and lets nothing else start meanwhile", async () => {
     const w = await world()
     const at = Date.now()
-    // The first runs for as long as this file is there, and the registry holds its answer. So nothing here hangs on how fast it goes.
-    const held = join(tempHome(), "held")
-    put(held, "")
+    // The first runs for as long as it is held, and the registry holds its answer. So nothing here hangs on how fast it goes.
+    const held = holding()
     const answers: Array<() => void> = []
     const [first, update, last] = [
-      command(`while [ -e '${held}' ]; do sleep 0.02; done`, { issuedAt: at - 3 }),
+      command(held.sh, { issuedAt: at - 3 }),
       updateTo(NEXT, versionOf(NEXT, "other"), { issuedAt: at - 2 }),
       command("exit 0", { issuedAt: at - 1 }),
     ]
@@ -206,7 +206,7 @@ describe("an order to update", () => {
     const node = w.open()
     await node.sync()
     expect([npm.asked, lines(w.p).filter((l) => "id" in l && l.id === update.id)]).toEqual([[], []])
-    rmSync(held)
+    held.letGo()
     await resultOf(w, node, first)
     await vi.waitFor(async () => {
       await node.sync()

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { inventoryIn } from "../src/contract"
 import { takeInventory, TOOLS, versionIn } from "../src/tools"
-import { program, tempHome, textOf } from "./fixture"
+import { holding, PATIENT, program, tempHome, textOf } from "./fixture"
 
 afterEach(() => void vi.unstubAllEnvs())
 const never = new AbortController().signal
@@ -94,11 +94,12 @@ describe("the tools", () => {
     expect(textOf(join(dir, "how"))).toBe("/ --version\n")
   })
   it("are given up at the time limit, with all that they started", async () => {
-    const dir = machine({ node: `(/bin/sleep 1; echo x >"$HOME/late") & /bin/sleep 30`, npm: "echo 11.0.0" })
-    const began = performance.now()
-    expect(await toolsOf(300)).toEqual([{ name: "npm", version: "11.0.0" }])
-    expect(performance.now() - began).toBeLessThan(5000)
-    await wait(1200)
+    const held = holding()
+    const dir = machine({ node: `(${held.sh}; echo x >"$HOME/late") & /bin/sleep 180`, npm: "echo 11.0.0" })
+    expect(await toolsOf(3000)).toEqual([{ name: "npm", version: "11.0.0" }])
+    held.letGo()
+    // Time enough for what should have been ended.
+    await wait(300)
     expect(existsSync(join(dir, "late"))).toBe(false)
   })
   it("are not asked when the owner turned them off", async () => {
@@ -117,7 +118,7 @@ describe("the tools", () => {
     const dir = machine({ node: `echo x >"$HOME/begun"; /bin/sleep 180` })
     const stop = new AbortController()
     const taken = takeInventory(1, true, () => !stop.signal.aborted, stop.signal, { limitMs: 180_000 })
-    await vi.waitFor(() => expect(existsSync(join(dir, "begun"))).toBe(true))
+    await vi.waitFor(() => expect(existsSync(join(dir, "begun"))).toBe(true), PATIENT)
     stop.abort()
     expect((await taken).isNone()).toBe(true)
   })

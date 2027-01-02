@@ -65,9 +65,9 @@ const world = async (after: (f: () => void) => void, packed: Readonly<Record<str
   const seen = () => hub.seen.map((s) => s.body.node as { programVersion: string; update: { state: string } | null })
   /** Waits until the hub has the result, and a while more, in which no other may come. */
   const only = async (): Promise<OrderResult> => {
-    await vi.waitFor(() => expect(hub.results).not.toEqual([]), { timeout: 40_000, interval: 100 })
+    await vi.waitFor(() => expect(hub.results).not.toEqual([]), { timeout: 60_000, interval: 100 })
     const from = hub.seen.length
-    await vi.waitFor(() => expect(hub.seen.length).toBeGreaterThan(from), { timeout: 20_000, interval: 100 })
+    await vi.waitFor(() => expect(hub.seen.length).toBeGreaterThan(from), { timeout: 60_000, interval: 100 })
     const told = readAudit(p)
       .orThrow()
       .filter((l) => l.event === "result")
@@ -84,7 +84,7 @@ const rolledBack = (w: World, why: string) => {
   expect(w.pointer()).toMatchObject({ ...PLAIN, last: { version: NEXT, outcome: "rolled back", why } })
 }
 
-describe.concurrent("an update, from the order to its one result", { timeout: 90_000 }, () => {
+describe.concurrent("an update, from the order to its one result", { timeout: 150_000 }, () => {
   it("goes to a good version, which then does what it is told", async ({ onTestFinished }) => {
     const next = versionOf(NEXT, real(NEXT))
     const w = await world(onTestFinished, { [NEXT]: next })
@@ -104,7 +104,7 @@ describe.concurrent("an update, from the order to its one result", { timeout: 90
     // Its folder is the last thing that a program could have changed, so it still works after that.
     const more = command("exit 0")
     w.hub.orders.push(more)
-    await vi.waitFor(() => expect(w.hub.results.at(-1)).toMatchObject({ id: more.id, state: "done" }), 30_000)
+    await vi.waitFor(() => expect(w.hub.results.at(-1)).toMatchObject({ id: more.id, state: "done" }), 60_000)
   })
   it("stays with the old one when the hash is wrong", async ({ onTestFinished }) => {
     const w = await world(onTestFinished, { [NEXT]: versionOf(NEXT, real(NEXT)) })
@@ -127,7 +127,7 @@ describe.concurrent("an update, from the order to its one result", { timeout: 90
     const w = await world(onTestFinished, { [NEXT]: bad })
     w.order(NEXT, bad)
     w.start()
-    const why = "no good sync came within 0.1 minutes"
+    const why = "no good sync came within 0.2 minutes"
     expect(await w.only()).toMatchObject({ state: "failed", why: `rolled back: ${why}` })
     rolledBack(w, why)
   })
@@ -137,13 +137,16 @@ describe.concurrent("an update, from the order to its one result", { timeout: 90
     const next = versionOf(NEXT, real(NEXT))
     const w = await world(onTestFinished, { [NEXT]: next })
     w.order(NEXT, next)
+    // From the first word of the new one on. Who waits for it to be staged, and only then turns the hub off, may come too late.
+    w.hub.answer = (_, res) => {
+      if (w.seen().some((n) => n.programVersion === NEXT)) res.writeHead(500).end()
+      else res.end(JSON.stringify({ reading: "kept", orders: w.hub.orders }))
+    }
     w.start()
-    await vi.waitFor(() => expect(w.running()?.update?.state).toBe("staged"), { timeout: 20_000, interval: 5 })
-    w.hub.answer = (_, res) => res.writeHead(500).end()
-    await vi.waitFor(() => expect(w.pointer().last).not.toBeNull(), { timeout: 20_000, interval: 50 })
+    await vi.waitFor(() => expect(w.pointer().last).not.toBeNull(), { timeout: 60_000, interval: 50 })
     expect(w.seen().some((n) => n.programVersion === NEXT)).toBe(true)
     w.hub.answer = null
-    const why = "no good sync came within 0.1 minutes"
+    const why = "no good sync came within 0.2 minutes"
     expect(await w.only()).toMatchObject({ state: "failed", why: `rolled back: ${why}` })
     rolledBack(w, why)
   })
@@ -152,7 +155,7 @@ describe.concurrent("an update, from the order to its one result", { timeout: 90
     const w = await world(onTestFinished, { [NEXT]: bad })
     w.order(NEXT, bad)
     const first = w.start()
-    await vi.waitFor(() => expect(w.pointer().trial).not.toBeNull(), { timeout: 20_000, interval: 20 })
+    await vi.waitFor(() => expect(w.pointer().trial).not.toBeNull(), { timeout: 60_000, interval: 20 })
     const gone = new Promise((done) => first.once("exit", done))
     first.kill("SIGKILL")
     await gone

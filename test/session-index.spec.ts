@@ -29,7 +29,7 @@ import { type NodeStatus, openNode, statusPath } from "../src/node"
 import { openSessions, readSessions } from "../src/session-db"
 import { INDEX_LIMITS, type IndexLimits, type IndexOptions, lookIntoSessions } from "../src/session-index"
 import { call, noProcesses, places, reading } from "./fixture"
-import { type Files, homeWith, node, someSyncs, until, write } from "./home"
+import { type Files, hasSystem, homeWith, node, someSyncs, until, write } from "./home"
 
 afterEach(() => void vi.unstubAllEnvs())
 
@@ -70,6 +70,8 @@ const codexLines = [
 ].join("")
 
 type Opened = { readonly path: string; readonly from: ReadonlyArray<number> }
+/** Or a slow machine ends a look that a test wants to see to its end. */
+const ROOMY = { ...INDEX_LIMITS, ms: 30_000 }
 /** A home, its index, and a look that notes which files are opened and from where they are read. */
 const world = (files: Files, mostBytes?: number, mostLog?: number) => {
   const home = homeWith(files)
@@ -91,7 +93,7 @@ const world = (files: Files, mostBytes?: number, mostLog?: number) => {
   const ask = (limits: Partial<IndexLimits> = {}, more: Partial<IndexOptions> = {}) =>
     lookIntoSessions({
       ...{ at: NOW, home, store, clones: Option([]), mayGoOn: () => true, stop: new AbortController().signal },
-      ...{ openFile, limits: { ...INDEX_LIMITS, ...limits }, ...more },
+      ...{ openFile, limits: { ...ROOMY, ...limits }, ...more },
     })
   const look = async (limits: Partial<IndexLimits> = {}, more: Partial<IndexOptions> = {}) => {
     opened.splice(0)
@@ -805,10 +807,15 @@ describe("the node", () => {
         read: (host) => Promise.resolve({ ...reading(host), at: NOW }),
         limits: { tellMs: 0, firstLookMs: 0, clonesMs: 0, indexMs: 0 },
       })
+      // All is looked at before anything is told, or what the first request has in it would be a matter of time.
+      w.hub.answer = (_, res) => res.writeHead(500).end()
       await until(n, () => {
-        expect(w.hub.histories.some((h) => h.counts?.rows.some((r) => r.total === 1))).toBe(true)
+        expect(statusIn(w.p).inventory?.agentSessions?.here).toBe(2)
+        expect(hasSystem(w.p)).toBe(true)
         expect(existsSync(dbIn(w.p)) && readSessions(w.p, 9).exists((l) => l.all === all)).toBe("sessionIndex" in more)
       })
+      w.hub.answer = null
+      await until(n, () => expect(w.hub.histories.some((h) => h.counts?.rows.some((r) => r.total === 1))).toBe(true))
       await someSyncs(n)
       await n.close()
       // The name of a history is a made-up one, and how many requests there are is a matter of time.

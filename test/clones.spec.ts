@@ -36,6 +36,7 @@ import {
   jobOrder,
   joined,
   noProcesses,
+  PATIENT,
   places,
   put,
   reading,
@@ -362,10 +363,10 @@ describe("the look for clones", () => {
     const at = tree("a")
     const lookAt = (path: string) => (path === "/slow" ? new Promise<never>(() => undefined) : lstat(path))
     const { look, over } = lookForClones(1, [at, "/slow"], () => true, never, {
-      ...{ lookAt, limits: { ...CLONE_LIMITS, ms: 100 } },
+      ...{ lookAt, limits: { ...CLONE_LIMITS, ms: 3000 } },
     })
     const { found, why } = (await look).orThrow()
-    expect([found.length, why.orNull()]).toEqual([1, "it took over 0.1 seconds"])
+    expect([found.length, why.orNull()]).toEqual([1, "it took over 3 seconds"])
     const isOver = await Promise.race([over.then(() => true), new Promise((r) => setTimeout(() => r(false), 50))])
     expect(isOver).toBe(false)
   })
@@ -580,7 +581,7 @@ describe("a node that looks for clones", () => {
     await vi.waitFor(async () => {
       await n.sync()
       expect(clonesOf(w.p)).toHaveLength(120)
-    }, 4000)
+    }, PATIENT)
     await n.close()
     // A node tells all of it once after each start, and now they are in the file.
     const before = w.hub.histories.length
@@ -588,7 +589,7 @@ describe("a node that looks for clones", () => {
     await vi.waitFor(async () => {
       await again.sync()
       expect(w.hub.histories.slice(before).some((r) => r.changes !== null)).toBe(true)
-    })
+    }, PATIENT)
     await again.close()
     const told = w.hub.histories.flatMap((r: HistoryRequest) => (r.changes ?? []) as ReadonlyArray<Change>)
     expect(new Set(told.map((c) => c.kind))).toEqual(new Set(["os", "program"]))
@@ -615,7 +616,7 @@ describe("a node that looks for clones", () => {
     await vi.waitFor(async () => {
       await n.sync()
       expect(clonesOf(w.p)).toEqual([join(at, "a")])
-    })
+    }, PATIENT)
     make(join(at, "b"))
     await someSyncs(n)
     await n.close()
@@ -629,7 +630,7 @@ describe("a node that looks for clones", () => {
     await vi.waitFor(async () => {
       await n.sync()
       expect(statusIn(w.p).inventory?.clones).toEqual({ here: 1, why: `${at}/gone: it is not there` })
-    })
+    }, PATIENT)
     await n.close()
     const { out } = await call(w.p, "status")
     expect(out).toContain(`git clones here now: 1. The last look could not finish: ${at}/gone: it is not there`)
@@ -643,14 +644,14 @@ describe("a node that looks for clones", () => {
     await vi.waitFor(async () => {
       await first.sync()
       expect(clonesOf(w.p)).toHaveLength(1)
-    })
+    }, PATIENT)
     await first.close()
     w.settings(undefined)
     const n = w.open()
     await vi.waitFor(async () => {
       await n.sync()
       expect(clonesOf(w.p)).toEqual([])
-    })
+    }, PATIENT)
     await n.close()
     expect(facts(w.p).at(-1)?.slice(1)).toEqual(["repo", join(at, "a"), null, false])
   })
@@ -688,7 +689,7 @@ describe("a node that looks for clones", () => {
     await vi.waitFor(async () => {
       await next.sync()
       expect(clonesOf(w.p)).toEqual([join(at, "a")])
-    })
+    }, PATIENT)
     await next.close()
   })
   it("keeps those of a folder that was named before while another entry is bad", async () => {
@@ -699,7 +700,7 @@ describe("a node that looks for clones", () => {
     await vi.waitFor(async () => {
       await first.sync()
       expect(clonesOf(w.p)).toHaveLength(1)
-    })
+    }, PATIENT)
     await first.close()
     w.settings(["no/path"])
     const n = w.open()
@@ -721,7 +722,7 @@ describe("a node that looks for clones", () => {
     await vi.waitFor(async () => {
       await n.sync()
       expect(statusIn(w.p).inventory?.off).toBe("inventory.db: SQLite error 19")
-    })
+    }, PATIENT)
     await n.close()
     expect(statusIn(w.p)).toMatchObject({ why: null, history: { off: null } })
     expect(facts(w.p).map(([, kind]) => kind)).not.toContain("repo")

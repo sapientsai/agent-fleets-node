@@ -56,3 +56,11 @@ jobs:
           command -v systemd-analyze || { echo "::notice::skipped, because there is no systemd-analyze here"; exit 0; }
           "$RUNNER_TEMP/app/bin/fleet-node" units --systemd > "$RUNNER_TEMP/fleet-node.service"
           XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze verify --user "$RUNNER_TEMP/fleet-node.service"
+      # A release must not turn a test red because its number is another. Only here, and the number is not committed. It is the last step
+      # and puts package.json back, so nothing that is packed has it.
+      - name: Run the tests again as the next minor version
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        run: |
+          trap 'git checkout -- package.json' EXIT
+          npm version minor --no-git-tag-version --ignore-scripts
+          pnpm run test

@@ -33,6 +33,9 @@ export const TOKEN = "7a".repeat(32)
 export const HOST_NAME = "box-a"
 export const NODE = process.execPath
 
+/** For a wait that ends as soon as it sees what it waits for. A long one costs nothing, and a short one fails on a slow machine. */
+export const PATIENT = { timeout: 30_000 }
+
 export const tempHome = (): string => {
   const dir = mkdtempSync(join(tmpdir(), "fleet-node-test-"))
   undo.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
@@ -68,6 +71,16 @@ export const script = (code: string, timeoutSec = 20): JobFile => ({
 })
 /** A job that somebody must end. By itself it is there for longer than a test may take, and so is its time limit. */
 export const HOLDS = script("setTimeout(() => {}, 180_000)", 180)
+/** Something that goes on until `letGo`, however long that takes. `sh` is a line of shell that does, and `js` the same for Node. */
+export const holding = () => {
+  const file = join(tempHome(), "held")
+  put(file, "")
+  return {
+    sh: `while [ -e '${file}' ]; do sleep 0.02; done`,
+    js: `{ const held = setInterval(() => require("fs").existsSync(${JSON.stringify(file)}) || clearInterval(held), 20) }`,
+    letGo: () => rmSync(file),
+  }
+}
 export const writePolicy = (p: Places, jobs: Readonly<Record<string, JobFile>> = {}, word = "allow"): void => {
   mkdirSync(p.config, { recursive: true, mode: 0o700 })
   const actions = { "refresh-reading": word, "run-job": word }

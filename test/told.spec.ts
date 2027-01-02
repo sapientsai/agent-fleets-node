@@ -1,5 +1,5 @@
 /** The sessions that the hub is told of: which rows there are, what is in them and what never is, and how they are told. */
-import { existsSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
@@ -16,15 +16,27 @@ import {
   sessionsIn,
 } from "../src/contract"
 import { dbPath } from "../src/database"
+import type { Places } from "../src/files"
 import { localIn, type Project } from "../src/local"
-import { openNode } from "../src/node"
+import { type NodeStatus, openNode, statusPath } from "../src/node"
 import { openSessions, readTellable, type Session, type Sessions } from "../src/session-db"
 import { INDEX_LIMITS, lookIntoSessions } from "../src/session-index"
 import type { SessionsToTell } from "../src/session-telling"
 import { tellable } from "../src/session-told"
 import { openTelling } from "../src/telling"
-import { call, CREDENTIAL, type FakeHub, fakeHub, HOST_NAME, noProcesses, places, put, reading } from "./fixture"
-import { type Files, homeWith, node, someSyncs, until, write } from "./home"
+import {
+  call,
+  CREDENTIAL,
+  type FakeHub,
+  fakeHub,
+  HOST_NAME,
+  noProcesses,
+  PATIENT,
+  places,
+  put,
+  reading,
+} from "./fixture"
+import { type Files, hasSystem, homeWith, node, someSyncs, until, write } from "./home"
 
 const opened: Array<{ readonly close: () => unknown }> = []
 afterEach(async () => {
@@ -532,15 +544,16 @@ describe("telling the hub the sessions", () => {
     w.hub.onHistory = (r) =>
       r.sessions === undefined || rowsIn(r)!.length === 0 ? answered(r, { epoch: OURS, upTo: 0 }) : null
     w.start()
-    await vi.waitFor(() => expect(seqsIn(w.hub.histories).at(-1)).toHaveLength(100))
+    await vi.waitFor(() => expect(seqsIn(w.hub.histories).at(-1)).toHaveLength(100), PATIENT)
     w.samples.push({ seq: 1 })
     // Not due yet, so nothing is cut off.
     w.start(MINUTE - 1)
     expect(w.hub.histories).toHaveLength(3)
     w.hub.onHistory = null
+    // If it were not cut off, this would wait for its whole limit of 10 seconds.
     const began = Date.now()
     const said = await w.go(1)
-    expect(Date.now() - began).toBeLessThan(5000)
+    expect(Date.now() - began).toBeLessThan(9500)
     expect(said.map((r) => [r.samples.length, rowsIn(r)?.length ?? null])).toEqual([
       [1, null],
       [0, 100],
@@ -604,6 +617,8 @@ describe("telling the hub the sessions", () => {
 })
 
 const ON = { sessionIndex: true, tellSessions: true }
+const sessionsHere = (p: Places) =>
+  (JSON.parse(readFileSync(statusPath(p), "utf8")) as NodeStatus).inventory?.agentSessions?.here
 const toldTo = (hub: FakeHub) => hub.histories.filter((r) => "sessions" in r)
 const status = async (w: Awaited<ReturnType<typeof node>>) =>
   (await call(w.p, "status")).out.split("\n").filter((l) => /^(told|ignored)/.test(l))
@@ -625,10 +640,12 @@ describe("a node that tells its sessions", () => {
     const w = await node(FILES, ON)
     const n = w.open({ indexMs: 0 })
     await until(n, () => expect(w.hub.sessionRows.size).toBe(2))
+    await until(n, async () =>
+      expect(await status(w)).toEqual([
+        "told      on, the hub has 2, waiting: 0, projects named: 0, left out: 1 with no time of their own",
+      ]),
+    )
     await someSyncs(n)
-    expect(await status(w)).toEqual([
-      "told      on, the hub has 2, waiting: 0, projects named: 0, left out: 1 with no time of their own",
-    ])
     await n.close()
     expect(w.hub.sessionRows.get("claude/one")).toMatchObject({ asked: 1, replies: 1, tokens: [{ output: 10 }] })
     const said = JSON.stringify([w.hub.histories, w.hub.seen])
@@ -641,7 +658,8 @@ describe("a node that tells its sessions", () => {
     const n = w.open({ indexMs: 0, indexSoonMs: 0, index: { ...INDEX_LIMITS, bytes, block: 1024 } })
     await until(n, () => expect(w.hub.sessionRows.size).toBe(1))
     await n.close()
-    expect(toldTo(w.hub).flatMap((r) => rowsIn(r)!.map((s) => s.asked))).toEqual([40])
+    // One that was cut off is told again.
+    expect(new Set(toldTo(w.hub).flatMap((r) => rowsIn(r)!.map((s) => s.asked)))).toEqual(new Set([40]))
   })
   it("sends the same requests with the key off, byte for byte, with the index on and off", async () => {
     const sent = async (more: object) => {
@@ -651,10 +669,15 @@ describe("a node that tells its sessions", () => {
         read: (host) => Promise.resolve({ ...reading(host), at: NOW }),
         limits: { tellMs: 0, firstLookMs: 0, clonesMs: 0, indexMs: 0 },
       })
+      // All is looked at before anything is told, or what the first request has in it would be a matter of time.
+      w.hub.answer = (_, res) => res.writeHead(500).end()
       await until(n, () => {
-        expect(w.hub.histories.some((h) => h.counts?.rows.some((r) => r.total === 3))).toBe(true)
+        expect(sessionsHere(w.p)).toBe(3)
+        expect(hasSystem(w.p)).toBe(true)
         expect(existsSync(dbPath(w.p, "sessions.db"))).toBe("sessionIndex" in more)
       })
+      w.hub.answer = null
+      await until(n, () => expect(w.hub.histories.some((h) => h.counts?.rows.some((r) => r.total === 3))).toBe(true))
       await someSyncs(n)
       await n.close()
       // The name of a history is a made-up one, and how many requests there are is a matter of time.
@@ -672,11 +695,12 @@ describe("a node that tells its sessions", () => {
     expect(w.hub.sessionRows.get("claude/one")?.project).toBe("shop")
     expect(w.hub.sessionRows.get("claude/two")).not.toHaveProperty("project")
     expect(JSON.stringify(w.hub.histories)).not.toContain("bakery")
-    await someSyncs(first)
-    expect(await status(w)).toEqual([
-      "ignored   in projects of local.json: projects[1]: its name must be 1 to 63 small letters, digits and dashes",
-      "told      on, the hub has 2, waiting: 0, projects named: 1, left out: 1 with no time of their own",
-    ])
+    await until(first, async () =>
+      expect(await status(w)).toEqual([
+        "ignored   in projects of local.json: projects[1]: its name must be 1 to 63 small letters, digits and dashes",
+        "told      on, the hub has 2, waiting: 0, projects named: 1, left out: 1 with no time of their own",
+      ]),
+    )
     await first.close()
     w.settings(ON)
     w.hub.histories.length = 0
@@ -696,26 +720,32 @@ describe("a node that tells its sessions", () => {
       await until(n, holds)
       await someSyncs(n)
       await n.close()
-      return toldTo(w.hub).flatMap((r) => rowsIn(r)!.map((s) => s.id))
+      // One that was cut off is told again.
+      return [...new Set(toldTo(w.hub).flatMap((r) => rowsIn(r)!.map((s) => s.id)))]
     }
     expect((await run(ON, () => expect(w.hub.sessionRows.size).toBe(2))).toSorted()).toEqual(["one", "two"])
     expect(await run({ sessionIndex: true }, () => undefined)).toEqual([])
     expect(await run(ON, () => expect(toldTo(w.hub).length).toBeGreaterThan(0))).toEqual([])
     // Off, this takes the file away.
     expect(await run({}, () => expect(existsSync(dbPath(w.p, "sessions.db"))).toBe(false))).toEqual([])
-    expect((await run(ON, () => expect(w.hub.sessionsUpTo.size).toBe(2))).toSorted()).toEqual(["one", "two"])
+    // The hub knows of the new file once it is asked how far it is, and that is before it has a row of it.
+    const isTold = () => expect([...w.hub.sessionsUpTo.values()].map((at) => at > 0)).toEqual([true, true])
+    expect((await run(ON, isTold)).toSorted()).toEqual(["one", "two"])
   })
   it("says in `status` that the hub doesn't take them, and tells it the rest", async () => {
     const w = await node(FILES, ON)
     w.hub.takesSessions = false
     const n = w.open({ indexMs: 0 })
-    await until(n, () => expect(toldTo(w.hub)).toHaveLength(1))
+    await until(n, async () =>
+      expect(await status(w)).toEqual([
+        "told      on, the hub has not said yet how many it has, waiting: 2, projects named: 0, left out: 1 with no time of their own. Not told to the hub: the hub doesn't take the sessions",
+      ]),
+    )
+    const before = toldTo(w.hub).length
+    expect(before).toBeGreaterThan(0)
     await someSyncs(n)
     await n.close()
-    expect(toldTo(w.hub)).toHaveLength(1)
-    expect(await status(w)).toEqual([
-      "told      on, the hub has not said yet how many it has, waiting: 2, projects named: 0, left out: 1 with no time of their own. Not told to the hub: the hub doesn't take the sessions",
-    ])
+    expect(toldTo(w.hub)).toHaveLength(before)
   })
   it("prints just what the hub would get, also before it is turned on", async () => {
     const w = await node(FILES, { sessionIndex: true })
@@ -731,10 +761,11 @@ describe("a node that tells its sessions", () => {
     const again = w.open({ indexMs: 0 })
     await until(again, () => expect(w.hub.sessionRows.size).toBe(2))
     await again.close()
-    const got = toldTo(w.hub).flatMap((r) => rowsIn(r)!.map(({ seq: _, ...row }) => JSON.stringify(row)))
+    // One that was cut off is told again.
+    const got = new Set(toldTo(w.hub).flatMap((r) => rowsIn(r)!.map(({ seq: _, ...row }) => JSON.stringify(row))))
     const shown = JSON.parse(out) as { rows: ReadonlyArray<object> }
     expect(shown).toMatchObject({ toldVersion: 1, leftOut: { noTime: 1, sameId: 0, odd: 0 } })
-    expect(shown.rows.map((r) => JSON.stringify(r))).toEqual(got)
+    expect(shown.rows.map((r) => JSON.stringify(r))).toEqual([...got])
   })
   it("takes no wrong words for the command, and needs the index", async () => {
     const w = await node(FILES)
