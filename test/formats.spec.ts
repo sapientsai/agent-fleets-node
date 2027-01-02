@@ -138,7 +138,7 @@ describe.each([
             settings: {
               mark: expect.stringMatching(/^[0-9a-f]{64}$/),
               isOn: {
-                ...{ inventory: true, agentSetup: true, agentSessions: true, sessionIndex: false },
+                ...{ inventory: true, agentSetup: true, agentSessions: true, sessionIndex: false, tellSessions: false },
                 ...{ agentRunning: true, clones: false },
               },
             },

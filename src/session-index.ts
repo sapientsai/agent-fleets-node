@@ -7,15 +7,16 @@
 import { createHash } from "node:crypto"
 import { constants, type Stats } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
-import { basename, dirname } from "node:path"
+import { basename } from "node:path"
 
 import { type Either, Left, Map, None, Option, Ref, Right, Set, Try } from "functype"
 
 import { ANTIGRAVITY, type Origin, type Origins, originsOf } from "./antigravity"
 import { isAbsent } from "./clone"
 import { because } from "./files"
+import { nearestIn } from "./find"
 import { inTurn, type Looking, ownUid, watch } from "./look"
-import { type IndexCount, type Known, NO_COUNT, type Place, type Row, type Sessions } from "./session-db"
+import { FULL, type IndexCount, type Known, NO_COUNT, type Place, type Row, type Sessions } from "./session-db"
 import { afterLine, afterTooLong, idIn, type LineLimits, MOST_MODELS, NO_READING, type Reading } from "./session-lines"
 import { lookAtSessions, SESSION_AGENTS, SESSION_LIMITS, type SessionFile, type SessionLimits } from "./sessions"
 
@@ -137,10 +138,6 @@ function* filesIn(chain: Chain): Generator<SessionFile, void, void> {
     at.set(at.get().flatMap(({ next }) => next))
   }
 }
-/** The nearest folder above it, or itself, that is a clone. */
-export const cloneAbove = (folder: string, clones: Set<string>): Option<string> =>
-  clones.has(folder) ? Option(folder) : dirname(folder) === folder ? None() : cloneAbove(dirname(folder), clones)
-
 export type IndexOptions = {
   readonly at: number
   readonly home: string
@@ -246,7 +243,7 @@ export const lookIntoSessions = ({
     kept(store.save({ ...row, place: { ...place, mark }, reading: { ...reading, facts } }))
       .filter((isSaved) => !isSaved)
       .forEach(() => {
-        say("sessions.db is full")
+        say(FULL)
         isOff.set(true)
       })
     return Right(undefined)
@@ -321,7 +318,7 @@ export const lookIntoSessions = ({
       readFile,
     )
     kept(store.settle(limits.replies))
-    clones.map((paths) => Set(paths)).forEach((paths) => kept(store.match((folder) => cloneAbove(folder, paths))))
+    clones.map((paths) => Set(paths)).forEach((paths) => kept(store.match((folder) => nearestIn(paths, folder))))
   }
   const whyNow = (): Option<string> =>
     why().orElse(() => Option(isMore.get() ? "it read its share, and goes on soon" : undefined))

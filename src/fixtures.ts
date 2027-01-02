@@ -16,6 +16,7 @@ import type {
   Order,
   OrderResult,
   Sample,
+  SessionRow,
   SyncAnswer,
   SyncRequest,
   WaitingOrder,
@@ -166,12 +167,13 @@ export const syncAnswers: ReadonlyArray<SyncAnswer> = [
 ]
 
 const EPOCH = "7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27"
+const SESSIONS_EPOCH = "3b9d1f62-84a7-4c05-b2de-6f10c9a8e743"
 export type HistoryBytes = Wire<{
   readonly name: string
   /** The body as it is sent. Written out here, and never made from what is below. */
   readonly bytes: string
   readonly epoch: string
-  /** Those of its samples that are good, without the keys that aren't known. The same goes for the other four. */
+  /** Those of its samples that are good, without the keys that aren't known. The same goes for the others. */
   readonly samples: ReadonlyArray<Sample>
   readonly inventory: Inventory | null
   readonly heal: ReadonlyArray<HealState> | null
@@ -179,6 +181,8 @@ export type HistoryBytes = Wire<{
   readonly changes: ReadonlyArray<Change> | null
   /** The same, as from a node of 0.4.0 or before. */
   readonly counts: Counts | null
+  /** Those of its rows that are good. Null from every node that was not told to tell them. */
+  readonly sessions: { readonly epoch: string; readonly rows: ReadonlyArray<SessionRow> } | null
 }>
 /** Bodies of `POST v1/history`, and what a hub must read in each. The first five are of nodes that don't tell their changes, and the first seven of nodes that don't tell their counts. */
 export const historyRequests: ReadonlyArray<HistoryBytes> = [
@@ -198,7 +202,7 @@ export const historyRequests: ReadonlyArray<HistoryBytes> = [
       { name: "web-is-up", state: "ok", failures: 0, ranToday: 0, lastRanAt: null },
       { name: "disk-has-room", state: "gave-up", failures: 3, ranToday: 2, lastRanAt: AT - 1_000_000 },
     ],
-    ...{ changes: null, counts: null },
+    ...{ changes: null, counts: null, sessions: null },
   },
   {
     name: "two minutes",
@@ -208,13 +212,13 @@ export const historyRequests: ReadonlyArray<HistoryBytes> = [
       { seq: 1, at: AT, cpu: 12.5, ram: 40, disk: 71.3, gpu: null, vram: null },
       { seq: 2, at: AT + 60_000, cpu: 0, ram: 100, disk: 71.3, gpu: 98.7, vram: 33.3 },
     ],
-    ...{ inventory: null, heal: null, changes: null, counts: null },
+    ...{ inventory: null, heal: null, changes: null, counts: null, sessions: null },
   },
   {
     name: "what the owner turned off, and no rules",
     bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[],"inventory":{"at":1798000000000,"osRelease":null,"tools":null},"heal":[]}`,
     ...{ epoch: EPOCH, samples: [], inventory: { at: AT, osRelease: null, tools: null }, heal: [] },
-    ...{ changes: null, counts: null },
+    ...{ changes: null, counts: null, sessions: null },
   },
   {
     name: "a bad sample between two good ones",
@@ -224,7 +228,7 @@ export const historyRequests: ReadonlyArray<HistoryBytes> = [
       { seq: 3, at: AT + 120_000, cpu: 1, ram: null, disk: null, gpu: null, vram: null },
       { seq: 5, at: AT + 240_000, cpu: 2, ram: null, disk: null, gpu: null, vram: null },
     ],
-    ...{ inventory: null, heal: null, changes: null, counts: null },
+    ...{ inventory: null, heal: null, changes: null, counts: null, sessions: null },
   },
   {
     name: "keys of a later version",
@@ -233,7 +237,7 @@ export const historyRequests: ReadonlyArray<HistoryBytes> = [
     samples: [{ seq: 6, at: AT + 300_000, cpu: 3, ram: null, disk: null, gpu: null, vram: null }],
     inventory: { at: AT, osRelease: "macOS 26.1", tools: [{ name: "git", version: "2.51.0" }] },
     heal: [{ name: "web-is-up", state: "failing", failures: 1, ranToday: 0, lastRanAt: null }],
-    ...{ changes: null, counts: null },
+    ...{ changes: null, counts: null, sessions: null },
   },
   {
     name: "each change that the hub is to hold",
@@ -247,13 +251,14 @@ export const historyRequests: ReadonlyArray<HistoryBytes> = [
       { at: AT, kind: "tool", name: "bun", value: null, there: false },
     ],
     counts: null,
+    sessions: null,
   },
   {
     name: "a minute, and no change",
     bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[{"seq":7,"at":1798000360000,"cpu":4,"ram":null,"disk":null,"gpu":null,"vram":null}],"inventory":null,"heal":null,"changes":null}`,
     epoch: EPOCH,
     samples: [{ seq: 7, at: AT + 360_000, cpu: 4, ram: null, disk: null, gpu: null, vram: null }],
-    ...{ inventory: null, heal: null, changes: null, counts: null },
+    ...{ inventory: null, heal: null, changes: null, counts: null, sessions: null },
   },
   {
     name: "how many there are, with no name",
@@ -268,18 +273,61 @@ export const historyRequests: ReadonlyArray<HistoryBytes> = [
         { kind: "repo", agent: null, items: 7, total: null },
       ],
     },
+    sessions: null,
   },
   {
     name: "nothing left to count",
     bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[],"inventory":null,"heal":null,"changes":null,"counts":{"at":1798000000000,"rows":[]}}`,
-    ...{ epoch: EPOCH, samples: [], inventory: null, heal: null, changes: null, counts: { at: AT, rows: [] } },
+    ...{
+      epoch: EPOCH,
+      samples: [],
+      inventory: null,
+      heal: null,
+      changes: null,
+      counts: { at: AT, rows: [] },
+      sessions: null,
+    },
   },
   {
     name: "a minute, and no count that differs",
     bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[{"seq":8,"at":1798000420000,"cpu":5,"ram":null,"disk":null,"gpu":null,"vram":null}],"inventory":null,"heal":null,"changes":null,"counts":null}`,
     epoch: EPOCH,
     samples: [{ seq: 8, at: AT + 420_000, cpu: 5, ram: null, disk: null, gpu: null, vram: null }],
-    ...{ inventory: null, heal: null, changes: null, counts: null },
+    ...{ inventory: null, heal: null, changes: null, counts: null, sessions: null },
+  },
+  {
+    name: "two sessions, of which one is of a project that may be named",
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[],"inventory":null,"heal":null,"changes":null,"counts":null,"sessions":{"epoch":"3b9d1f62-84a7-4c05-b2de-6f10c9a8e743","rows":[{"seq":41,"agent":"claude","id":"0f0f0f0f-0000-4000-8000-00000000000c","startedAt":1798000000000,"lastAt":1798000360000,"last":"said","startedBy":"person","asked":3,"replies":12,"helpers":1,"tokens":[{"model":"model-a","input":120,"output":4500,"cacheRead":90000,"cacheWrite5m":0,"cacheWrite1h":800,"cacheWrite":0},{"model":null,"input":1,"output":2,"cacheRead":0,"cacheWrite5m":0,"cacheWrite1h":0,"cacheWrite":0}],"project":"shop"},{"seq":43,"agent":"codex","id":"0f0f0f0f-0000-4000-8000-00000000000d","startedAt":1798000000000,"lastAt":1798000000000,"last":null,"startedBy":null,"asked":0,"replies":null,"helpers":0,"tokens":[]}]}}`,
+    ...{ epoch: EPOCH, samples: [], inventory: null, heal: null, changes: null, counts: null },
+    sessions: {
+      epoch: SESSIONS_EPOCH,
+      rows: [
+        {
+          ...{ seq: 41, agent: "claude", id: "0f0f0f0f-0000-4000-8000-00000000000c" },
+          ...{ startedAt: AT, lastAt: AT + 360_000, last: "said", startedBy: "person" },
+          ...{ asked: 3, replies: 12, helpers: 1 },
+          tokens: [
+            {
+              ...{ model: "model-a", input: 120, output: 4500, cacheRead: 90_000 },
+              ...{ cacheWrite5m: 0, cacheWrite1h: 800, cacheWrite: 0 },
+            },
+            { model: null, input: 1, output: 2, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWrite: 0 },
+          ],
+          project: "shop",
+        },
+        {
+          ...{ seq: 43, agent: "codex", id: "0f0f0f0f-0000-4000-8000-00000000000d" },
+          ...{ startedAt: AT, lastAt: AT, last: null, startedBy: null },
+          ...{ asked: 0, replies: null, helpers: 0, tokens: [] },
+        },
+      ],
+    },
+  },
+  {
+    name: "how far the hub is with the sessions",
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[],"inventory":null,"heal":null,"changes":null,"counts":null,"sessions":{"epoch":"3b9d1f62-84a7-4c05-b2de-6f10c9a8e743","rows":[]}}`,
+    ...{ epoch: EPOCH, samples: [], inventory: null, heal: null, changes: null, counts: null },
+    sessions: { epoch: SESSIONS_EPOCH, rows: [] },
   },
 ]
 export type HistoryAnswerBytes = { readonly name: string; readonly bytes: string; readonly answer: HistoryAnswer }
@@ -308,5 +356,10 @@ export const historyAnswers: ReadonlyArray<HistoryAnswerBytes> = [
     name: "two minutes kept, and both of these",
     bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","upTo":2,"changes":"kept","counts":"kept"}`,
     answer: { historyVersion: 1, epoch: EPOCH, upTo: 2, changes: "kept", counts: "kept" },
+  },
+  {
+    name: "the sessions up to one that was sent",
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","upTo":2,"sessions":{"epoch":"3b9d1f62-84a7-4c05-b2de-6f10c9a8e743","upTo":43}}`,
+    answer: { historyVersion: 1, epoch: EPOCH, upTo: 2, sessions: { epoch: SESSIONS_EPOCH, upTo: 43 } },
   },
 ]

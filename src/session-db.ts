@@ -2,17 +2,21 @@
  * `sessions.db`: one row for each session of an agent program and each of its helpers, with numbers, ids and times of it, and how far
  * its file was read. Beside them is a short hash of each reply, so that one that stands in two files counts once. It is there only when
  * the owner turned `sessionIndex` on. It is a file of its own, so a version from before it never opens it, and a fault in it costs
- * nothing of `inventory.db` or `history.db`. It can always be made again from the files of the sessions.
+ * nothing of `inventory.db` or `history.db`. It can always be made again from the files of the sessions. With `tellSessions` on it also
+ * has each row as the hub is told it, with a number that grows, so that the hub's word of how far it is says what to tell next.
  */
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { statSync } from "node:fs"
 import type { DatabaseSync } from "node:sqlite"
 
-import { type Either, Left, Map, Option, Right, Try, type Wire } from "functype"
+import { type Either, Left, Map, Option, Right, Set, Try, type Wire } from "functype"
 
+import { idIn, type SessionRow } from "./contract"
 import { type DbFile, inOne, numberIn, openDb, readDb, whyOf } from "./database"
 import type { Places } from "./files"
+import type { Project } from "./local"
 import { type ModelTokens, NO_READING, type Reading, type Reply, type SessionFacts, together } from "./session-lines"
+import { type LeftOut, type Tellable, tellable, type Unnumbered } from "./session-told"
 
 /** How far a file was read, and which file that was. */
 export type Place = {
@@ -67,6 +71,8 @@ export type IndexCount = {
   readonly tooLong: number
   readonly broken: number
 }
+/** How many rows the hub has, going by how far it is, and how many it hasn't. */
+export type ToldCount = { readonly kept: number; readonly waiting: number }
 export type Sessions = {
   readonly places: () => Either<Error, Map<string, Known>>
   readonly row: (key: string) => Either<Error, Option<Row>>
@@ -84,12 +90,22 @@ export type Sessions = {
   /** Puts the first session beside each helper of a helper. And lets go of the replies of the oldest files when there are too many. */
   readonly settle: (mostReplies: number) => Either<Error, void>
   readonly count: () => IndexCount
+  /** Made with the file, and so another one after it was thrown away or taken away. */
+  readonly epoch: string
+  /** Gives each session whose row is new or another than before the next number, and lets go of those that went away. */
+  readonly number: (projects: ReadonlyArray<Project>) => Either<Error, LeftOut>
+  /** The highest number that was given, or 0. This and the next two throw what SQLite throws. */
+  readonly last: () => number
+  /** At most so many of those with a higher number, the lowest first. */
+  readonly after: (seq: number, most: number) => ReadonlyArray<SessionRow>
+  readonly countTold: (upTo: number) => ToldCount
   readonly close: () => void
 }
 
 const DB_VERSION = 2
 /** Raise it when a line is read in another way. Then each file is read again from its start. */
-const READER = 3
+const READER = 4
+export const FULL = "sessions.db is full"
 /** Well under the 64 MB at which a file is thrown away. */
 export const MOST_DB_BYTES = 48 * 1024 * 1024
 /**
@@ -118,15 +134,28 @@ const NEW = `
   ) STRICT, WITHOUT ROWID;
   PRAGMA user_version = ${DB_VERSION};
 `
+/**
+ * Added to the tables of before, so that `version` stays: an older version of this program can still use the file after a step back, and
+ * lets these be. It reads all anew then, and so does this one after it.
+ */
+const ADDED = `
+  CREATE TABLE IF NOT EXISTS told (
+    agent TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL UNIQUE, row TEXT NOT NULL, PRIMARY KEY (agent, id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS teller (epoch TEXT NOT NULL, last INTEGER NOT NULL) STRICT;
+`
+const hasReplied = (db: DatabaseSync): boolean =>
+  numberIn(db, "SELECT count(*) FROM pragma_table_info('file') WHERE name = 'replied'") > 0
 /** What is learned of the file that is read now. It is in memory, and goes into the file with its row, or not at all. */
 const NOW_READ = `
   PRAGMA temp_store = MEMORY;
   CREATE TEMP TABLE nowRead (hash INTEGER PRIMARY KEY, isCounted INTEGER NOT NULL, takenFrom INTEGER) STRICT;
 `
-const FACTS = "agent, id, folder, branch, clone, startedAt, lastAt, asked, last, startedBy, tokens, tooLong, broken"
+const FACTS =
+  "agent, id, folder, branch, clone, startedAt, lastAt, asked, last, startedBy, replied, tokens, tooLong, broken"
 const PLACE = "node, size, changedAt, readTo, isInLine, mark, isDone"
 /** Without the clone, which has a step of its own. */
-const SET = `agent, name, isHelper, helps, bornAt, again, id, folder, branch, startedAt, lastAt, asked, last, startedBy, tokens, tooLong, broken, reader, ${PLACE}, rest`
+const SET = `agent, name, isHelper, helps, bornAt, again, id, folder, branch, startedAt, lastAt, asked, last, startedBy, replied, tokens, tooLong, broken, reader, ${PLACE}, rest`
 const SAVE = `
   INSERT INTO file (key, ${SET}) VALUES (?${", ?".repeat(SET.split(",").length)})
   ON CONFLICT (key) DO UPDATE SET ${SET.split(", ")
@@ -169,6 +198,7 @@ const factsIn = (c: Cells): SessionFacts => ({
   ...{ startedAt: numIn(c.startedAt), lastAt: numIn(c.lastAt), asked: Number(c.asked) },
   last: textIn(c.last) as SessionFacts["last"],
   startedBy: textIn(c.startedBy) as SessionFacts["startedBy"],
+  replies: numIn(c.replied),
   tokens: tokensIn(c.tokens),
   ...{ tooLong: Number(c.tooLong), broken: Number(c.broken) },
 })
@@ -189,10 +219,10 @@ const nameOf = ({ key, agent, helps, reading }: Row): Session["id"] =>
         () => null,
       )
     : reading.facts.id
-/** Of a helper only its tokens count, and only for its session. */
+/** Of a helper only its tokens and replies count, and only for its session. */
 const keptOf = (facts: SessionFacts, isHelper: boolean): SessionFacts => {
-  const { id, tokens, tooLong, broken } = facts
-  return isHelper ? { ...NO_READING.facts, id, tokens, tooLong, broken } : facts
+  const { id, replies, tokens, tooLong, broken } = facts
+  return isHelper ? { ...NO_READING.facts, id, replies, tokens, tooLong, broken } : facts
 }
 /** What is in use. What was taken out is free for the next. */
 const bytesIn = (db: DatabaseSync): number =>
@@ -204,12 +234,35 @@ const isLogShort = (db: DatabaseSync, most: number): boolean => {
   db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()
   return logBytes(db) <= most
 }
+/** The last active first. Throws what SQLite throws. */
+const listed = (db: DatabaseSync, most: number): ReadonlyArray<Session> => {
+  const helpers = db.prepare(`SELECT h.tokens, h.replied FROM file s, ${HELPERS} AND s.num = ? ORDER BY h.num`)
+  return db
+    .prepare(`SELECT num, ${FACTS} FROM file WHERE isHelper = 0 ORDER BY lastAt DESC NULLS LAST, key LIMIT ?`)
+    .all(most)
+    .map((c) => {
+      const own = factsIn(c)
+      const of = helpers.all(Number(c.num))
+      // A sum of only some would look like all of them.
+      const replies = of
+        .map((h) => numIn(h.replied))
+        .reduce((sum, n) => (sum === null || n === null ? null : sum + n), own.replies)
+      return {
+        ...{ agent: String(c.agent), clone: textIn(c.clone), helpers: of.length, ...own },
+        replies,
+        tokens: of.length === 0 ? own.tokens : together([own.tokens, ...of.map((h) => tokensIn(h.tokens))]),
+      }
+    })
+}
+const HELD = "another program holds it open, so nothing is written until it lets go"
+/** All of them, since a limit would say that the others went away. */
+const EVERY = -1
 type Holder = { readonly num: number; readonly key: string; readonly bornAt: number; readonly isCounted: boolean }
 const isOlder = (a: Pick<Holder, "key" | "bornAt">, b: Pick<Holder, "key" | "bornAt">): boolean =>
   a.bornAt < b.bornAt || (a.bornAt === b.bornAt && a.key < b.key)
 const sessionsOf =
   (mostBytes: number, mostLog: number) =>
-  (db: DatabaseSync): Sessions => ({
+  (db: DatabaseSync, epoch: string): Sessions => ({
     places: () =>
       Try(() =>
         Map(
@@ -250,8 +303,7 @@ const sessionsOf =
       }).toEither(whyOf),
     save: (row) =>
       Try<Either<Error, boolean>>(() => {
-        if (!isLogShort(db, mostLog))
-          return Left(new Error("another program holds it open, so nothing is written until it lets go"))
+        if (!isLogShort(db, mostLog)) return Left(new Error(HELD))
         if (bytesIn(db) >= mostBytes) return Right(false)
         const { key, agent, bornAt, again, helps, place: p, reading } = row
         const isHelper = reading.isHelper || helps.isSome()
@@ -261,7 +313,7 @@ const sessionsOf =
             .prepare(SAVE)
             .get(
               ...[key, agent, nameOf(row), isHelper ? 1 : 0, helps.orNull() ?? reading.helps, bornAt, again],
-              ...[f.id, f.folder, f.branch, f.startedAt, f.lastAt, f.asked, f.last, f.startedBy],
+              ...[f.id, f.folder, f.branch, f.startedAt, f.lastAt, f.asked, f.last, f.startedBy, f.replies],
               ...[JSON.stringify(packed(f.tokens)), f.tooLong, f.broken, READER, p.node, p.size, p.changedAt, p.readTo],
               ...[p.isInLine ? 1 : 0, p.mark, p.isDone ? 1 : 0, JSON.stringify(restOf(reading))],
             )
@@ -343,6 +395,45 @@ const sessionsOf =
         tooLong: numberIn(db, "SELECT coalesce(sum(tooLong), 0) FROM file"),
         broken: numberIn(db, "SELECT coalesce(sum(broken), 0) FROM file"),
       })).getOrElse(() => NO_COUNT),
+    epoch,
+    number: (projects) =>
+      Try<Either<Error, LeftOut>>(() => {
+        if (!isLogShort(db, mostLog)) return Left(new Error(HELD))
+        const { rows, leftOut } = tellable(listed(db, EVERY), projects)
+        const before = Map(
+          db
+            .prepare("SELECT agent || '/' || id AS name, row FROM told")
+            .all()
+            .map((c) => [String(c.name), String(c.row)] as const),
+        )
+        const now = rows.map((r) => ({ name: `${r.agent}/${r.id}`, agent: r.agent, id: r.id, text: JSON.stringify(r) }))
+        const news = now.filter(({ name, text }) => !before.get(name).contains(text))
+        const isHere = Set<string>(now.map(({ name }) => name))
+        const gone = before.toList().filter(([name]) => !isHere.has(name))
+        if (news.length === 0 && gone.size === 0) return Right(leftOut)
+        if (bytesIn(db) + news.reduce((sum, { text }) => sum + text.length, 0) > mostBytes) return Left(new Error(FULL))
+        inOne(db, () => {
+          const names = JSON.stringify(gone.map(([name]) => name).toArray())
+          db.prepare("DELETE FROM told WHERE agent || '/' || id IN (SELECT value FROM json_each(?))").run(names)
+          const last = numberIn(db, "SELECT last FROM teller")
+          const put = db.prepare("INSERT OR REPLACE INTO told (agent, id, seq, row) VALUES (?, ?, ?, ?)")
+          news.forEach(({ agent, id, text }, i) => void put.run(agent, id, last + i + 1, text))
+          db.prepare("UPDATE teller SET last = ?").run(last + news.length)
+        })
+        return Right(leftOut)
+      })
+        .toEither(whyOf)
+        .flatMap((done) => done),
+    last: () => numberIn(db, "SELECT last FROM teller"),
+    after: (seq, most) =>
+      db
+        .prepare("SELECT seq, row FROM told WHERE seq > ? ORDER BY seq LIMIT ?")
+        .all(seq, most)
+        .map((c) => ({ seq: Number(c.seq), ...(JSON.parse(String(c.row)) as Unnumbered) })),
+    countTold: (upTo) => ({
+      kept: Number(db.prepare("SELECT count(*) AS n FROM told WHERE seq <= ?").get(upTo)?.n),
+      waiting: Number(db.prepare("SELECT count(*) AS n FROM told WHERE seq > ?").get(upTo)?.n),
+    }),
     close: () => void Try(() => db.close()),
   })
 const NAME = { name: "sessions.db", version: DB_VERSION } as const
@@ -354,7 +445,15 @@ const fileOf = (mostBytes: number, mostLog: number): DbFile<Sessions> => ({
     // Numbers that were read in two ways would not go together.
     if (numberIn(db, `SELECT count(*) FROM file WHERE reader <> ${READER}`) > 0)
       inOne(db, () => db.exec("DELETE FROM reply; DELETE FROM file"))
-    return Option(sessionsOf(mostBytes, mostLog)(db))
+    inOne(db, () => {
+      if (!hasReplied(db)) db.exec("ALTER TABLE file ADD COLUMN replied INTEGER")
+      db.exec(ADDED)
+      db.prepare("INSERT INTO teller (epoch, last) SELECT ?, 0 WHERE NOT EXISTS (SELECT 1 FROM teller)").run(
+        randomUUID(),
+      )
+    })
+    const epoch = idIn({ id: db.prepare("SELECT epoch FROM teller").get()?.epoch })
+    return epoch.map((e) => sessionsOf(mostBytes, mostLog)(db, e))
   },
 })
 export const SESSIONS_DB = NAME.name
@@ -367,20 +466,12 @@ export const openSessions = (
 export type Listed = { readonly all: number; readonly sessions: ReadonlyArray<Session> }
 /** The last active first, and no more than so many. It writes nothing, and can be read while the node runs. */
 export const readSessions = (places: Places, most: number): Either<Error, Listed> =>
-  readDb(places, NAME, (db) => {
-    const helpers = db.prepare(`SELECT h.tokens FROM file s, ${HELPERS} AND s.num = ? ORDER BY h.num`)
-    return {
-      all: numberIn(db, "SELECT count(*) FROM file WHERE isHelper = 0"),
-      sessions: db
-        .prepare(`SELECT num, ${FACTS} FROM file WHERE isHelper = 0 ORDER BY lastAt DESC NULLS LAST, key LIMIT ?`)
-        .all(most)
-        .map((c) => {
-          const own = factsIn(c)
-          const of = helpers.all(Number(c.num)).map((h) => tokensIn(h.tokens))
-          return {
-            ...{ agent: String(c.agent), clone: textIn(c.clone), helpers: of.length, ...own },
-            tokens: of.length === 0 ? own.tokens : together([own.tokens, ...of]),
-          }
-        }),
-    }
-  })
+  readDb(places, NAME, (db) =>
+    // The version before this one wrote it, and the node has not opened it yet.
+    hasReplied(db)
+      ? { all: numberIn(db, "SELECT count(*) FROM file WHERE isHelper = 0"), sessions: listed(db, most) }
+      : { all: 0, sessions: [] },
+  )
+/** What the hub would be told with these projects. It writes nothing either, and the rows have no numbers. */
+export const readTellable = (places: Places, projects: ReadonlyArray<Project>): Either<Error, Tellable> =>
+  readSessions(places, EVERY).map(({ sessions }) => tellable(sessions, projects))

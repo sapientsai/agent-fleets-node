@@ -3,9 +3,9 @@
  * looked in too. Only for the tools that are asked for their version: a job or a command gets the `PATH` that it always got.
  */
 import { accessSync, constants, realpathSync, type Stats, statSync } from "node:fs"
-import { delimiter, isAbsolute, join, resolve } from "node:path"
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path"
 
-import { List, None, Option, Try } from "functype"
+import { List, None, Option, type Set, Try } from "functype"
 
 import { because } from "./files"
 import { PLAIN_PATH } from "./job"
@@ -56,6 +56,9 @@ export const shown = (text: string): string => text.replace(/[\p{Cc}\p{Cf}]/gu, 
 /** One that a terminal can show. */
 export const isShownPath = (v: unknown): v is string =>
   typeof v === "string" && v.length <= 1024 && isAbsolute(v) && !/[\p{Cc}\p{Cf}]/u.test(v)
+/** The folder itself when it is one of these, or else the nearest one above it that is. */
+export const nearestIn = (these: Set<string>, folder: string): Option<string> =>
+  these.has(folder) ? Option(folder) : dirname(folder) === folder ? None() : nearestIn(these, dirname(folder))
 /** One that `PATH` can hold, too. */
 export const isFullPath = (v: unknown): v is string => isShownPath(v) && !v.includes(delimiter)
 

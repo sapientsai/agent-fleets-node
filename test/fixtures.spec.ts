@@ -18,6 +18,8 @@ import {
   orderIn,
   resultIn,
   sampleIn,
+  sessionRowIn,
+  sessionsIn,
   syncAnswerIn,
   syncRequestIn,
 } from "../src/contract"
@@ -74,6 +76,7 @@ describe("the fixtures", () => {
       heal,
       changes = null,
       counts = null,
+      sessions = null,
     } = historyRequestIn(JSON.parse(bytes)).orThrow()
     expect({
       ...{ name: good.name, epoch, samples: samples.flatMap((s) => sampleIn(s).toOption().toArray()) },
@@ -81,6 +84,15 @@ describe("the fixtures", () => {
       heal: heal === null ? null : healIn(heal).orThrow(),
       changes: changes === null ? null : changesIn(changes).orThrow(),
       counts: counts === null ? null : countsIn(counts).orThrow(),
+      sessions:
+        sessions === null
+          ? null
+          : {
+              epoch: sessionsIn(sessions).orThrow().epoch,
+              rows: sessionsIn(sessions)
+                .orThrow()
+                .rows.flatMap((r) => sessionRowIn(r).toOption().toArray()),
+            },
     }).toEqual(good)
   })
   it("have bytes of a history as a node writes them, of before the changes, of before the counts and of now", () => {
@@ -97,7 +109,13 @@ describe("the fixtures", () => {
     const now = historyRequests.filter(({ bytes, epoch, samples, inventory, heal, changes, counts }) => {
       return JSON.stringify({ historyVersion: 1, epoch, samples, inventory, heal, changes, counts }) === bytes
     })
-    expect(names(now)).toEqual(names(historyRequests.slice(7)))
+    expect(names(now)).toEqual(names(historyRequests.slice(7, 10)))
+    // Only a request that is about the sessions has the key at all.
+    const last = historyRequests.filter(({ bytes, epoch, samples, inventory, heal, changes, counts, sessions }) => {
+      return JSON.stringify({ historyVersion: 1, epoch, samples, inventory, heal, changes, counts, sessions }) === bytes
+    })
+    expect(names(last)).toEqual(names(historyRequests.slice(10)))
+    expect(last.map((h) => h.sessions?.rows.length)).toEqual([2, 0])
     expect(now.map((h) => h.counts?.rows.length)).toEqual([4, 0, undefined])
   })
   it.each(historyAnswers)("have the bytes of an answer to a history: $name", ({ bytes, answer }) => {

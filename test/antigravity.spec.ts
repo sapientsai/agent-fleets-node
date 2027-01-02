@@ -88,7 +88,14 @@ describe("a session of antigravity", () => {
     expect(w.rows()).toEqual([
       {
         ...{ agent: "antigravity", id: "one", folder: "/srv/shop", branch: null, clone: "/srv/shop", helpers: 0 },
-        ...{ startedAt: Date.parse(at(0)), lastAt: Date.parse(at(4)), asked: 1, last: "said", startedBy: null },
+        ...{
+          startedAt: Date.parse(at(0)),
+          lastAt: Date.parse(at(4)),
+          asked: 1,
+          last: "said",
+          startedBy: null,
+          replies: 3,
+        },
         tokens: [
           { model: "model-g", input: 2, output: 20, cacheRead: 200, ...NONE },
           { model: "model-h", input: 5, output: 6, cacheRead: 7, ...NONE },

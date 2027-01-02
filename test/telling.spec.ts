@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { Change, Counts, HistoryRequest, Inventory, Sample } from "../src/contract"
 import type { History } from "../src/history"
+import type { SessionsToTell } from "../src/session-telling"
 import { openTelling, TELLING_LIMITS, type TellingLimits } from "../src/telling"
 import { CREDENTIAL, fakeHub, HOST_NAME } from "./fixture"
 
@@ -30,6 +31,9 @@ const world = async (count: number, limits: Partial<TellingLimits> = {}) => {
   const kept: { changes: ReadonlyArray<Change> | null; counts: Counts | null } = { changes: null, counts: null }
   const changes = () => Option(kept.changes)
   const counts = () => Option(kept.counts)
+  /** What `sessions.db` would give. */
+  const index: { now: SessionsToTell | null } = { now: null }
+  const sessions = () => Option(index.now)
   const warn = vi.fn<(text: string) => void>()
   const t = openTelling({ ...TELLING_LIMITS, ...limits }, warn)
   opened.push(t)
@@ -40,11 +44,11 @@ const world = async (count: number, limits: Partial<TellingLimits> = {}) => {
   const go = async (laterMs = 0, to = config) => {
     clock.now += laterMs
     const before = hub.histories.length
-    t.go(to, history, { changes, counts })
+    t.go(to, history, { changes, counts, sessions })
     await t.settled()
     return hub.histories.slice(before)
   }
-  return { hub, all, kept, t, warn, go, config, history }
+  return { hub, all, kept, index, t, warn, go, config, history }
 }
 const opened: Array<{ readonly close: () => Promise<void> }> = []
 afterEach(async () => {
@@ -52,7 +56,11 @@ afterEach(async () => {
   await Promise.all(opened.splice(0).map((t) => t.close()))
 })
 const MINUTE = 60_000
-const NOTHING = { changes: () => None<ReadonlyArray<Change>>(), counts: () => None<Counts>() }
+const NOTHING = {
+  changes: () => None<ReadonlyArray<Change>>(),
+  counts: () => None<Counts>(),
+  sessions: () => None<SessionsToTell>(),
+}
 /** As they are at a time, with so many clones. */
 const counted = (at: number, items: number): Counts => ({
   at,

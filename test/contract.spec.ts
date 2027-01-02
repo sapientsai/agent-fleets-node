@@ -28,6 +28,7 @@ import {
   MOST_CHANGES,
   MOST_COUNT,
   MOST_COUNTS,
+  MOST_SESSION_ROWS,
   MOST_RULES,
   MOST_SAMPLES,
   MOST_TAIL_BYTES,
@@ -39,6 +40,8 @@ import {
   resultIn,
   RUN_COMMAND_MOST_MS,
   sampleIn,
+  sessionRowIn,
+  sessionsIn,
   signedArgs,
   syncAnswerIn,
   type SyncRequest,
@@ -720,6 +723,60 @@ describe("what a machine has", () => {
   it("has no key that isn't known by the time it is kept, also in a tool", () => {
     const more = { ...INVENTORY, path: "/x", tools: [{ ...TOOL, path: "/x" }] }
     expect(inventoryIn(more).orThrow()).toEqual(INVENTORY)
+  })
+})
+
+describe("the sessions of a request", () => {
+  const TOKENS = { model: "m", input: 1, output: 2, cacheRead: 3, cacheWrite5m: 4, cacheWrite1h: 5, cacheWrite: 6 }
+  const ROW = {
+    ...{ seq: 1, agent: "claude", id: "one", startedAt: 1, lastAt: 2, last: "said", startedBy: "person" },
+    ...{ asked: 1, replies: 2, helpers: 0, tokens: [TOKENS] },
+  }
+  const fault = (more: object) => why(sessionRowIn({ ...ROW, ...more }))
+  it("have an epoch and at most 100 rows, and each row is checked by itself", () => {
+    expect(sessionsIn({ epoch: ID, rows: [1, "x"], later: 1 }).orThrow()).toEqual({ epoch: ID, rows: [1, "x"] })
+    expect(why(sessionsIn({ epoch: ID, rows: Array(MOST_SESSION_ROWS).fill(ROW) }))).toBeNull()
+    for (const rows of [Array(MOST_SESSION_ROWS + 1).fill(ROW), null, {}])
+      expect(why(sessionsIn({ epoch: ID, rows }))).toBe("sessions.rows must be a list of at most 100 rows")
+    expect(why(sessionsIn({ epoch: "x", rows: [] }))).toBe("sessions.epoch must be a UUID in small letters")
+    for (const v of [null, [], "x"]) expect(why(sessionsIn(v))).toBe("sessions must be an object")
+  })
+  it("have all keys in each row but the project, which has a plain name when it is there", () => {
+    expect(sessionRowIn(ROW).orThrow()).toEqual(ROW)
+    expect(sessionRowIn({ ...ROW, project: "shop" }).orThrow()).toEqual({ ...ROW, project: "shop" })
+    for (const key of Object.keys(ROW)) expect(why(sessionRowIn(without(ROW, key)))).toBe(`${key} is not there`)
+    for (const project of ["Shop", "/srv/shop", "", null, 1])
+      expect(fault({ project })).toBe("project must be a name in small letters, digits and dashes")
+    for (const nothing of [{ last: null }, { startedBy: null }, { replies: null }, { tokens: [] }])
+      expect(fault(nothing)).toBeNull()
+    for (const bad of [
+      ...[{ seq: 0 }, { agent: "A b" }, { id: "a/b" }, { id: "a".repeat(101) }, { id: null }, { startedAt: null }],
+      ...[{ lastAt: -1 }, { last: "else" }, { startedBy: "said" }, { asked: 1.5 }, { replies: -1 }, { helpers: null }],
+      ...[{ tokens: null }, { tokens: Array(17).fill(TOKENS) }, { tokens: [{ ...TOKENS, model: "two words" }] }],
+      ...Object.keys(TOKENS).map((key) => ({ tokens: [without(TOKENS, key)] })),
+    ])
+      expect([bad, fault(bad)]).toEqual([bad, expect.stringContaining(Object.keys(bad)[0]!)])
+  })
+  it("have no key that isn't known by the time they are kept, and never repeat what was sent", () => {
+    const more = { ...ROW, folder: "/srv/a", tokens: [{ ...TOKENS, price: 1 }] }
+    expect(sessionRowIn(more).orThrow()).toEqual(ROW)
+    fc.assert(fc.property(fc.anything(), (v) => void [sessionsIn(v), sessionRowIn(v), fault({ tokens: v })]))
+    const mark = "SECRET-WORDS\n"
+    for (const key of [...Object.keys(ROW), "project", mark])
+      expect(String(fault({ [key]: mark }))).not.toContain("SECRET")
+    expect(String(fault({ tokens: [{ ...TOKENS, model: mark, [mark]: mark }] }))).not.toContain("SECRET")
+  })
+  it("may be in a request and an answer, and a bad word of them costs nothing of the rest", () => {
+    expect("sessions" in historyRequestIn(HISTORY).orThrow()).toBe(false)
+    expect(historyRequestIn({ ...HISTORY, sessions: "bad" }).orThrow()).toEqual({ ...HISTORY, sessions: "bad" })
+    const answer = { historyVersion: 1, epoch: ID, upTo: 3 }
+    const sessions = { epoch: ID, upTo: 9 }
+    expect(historyAnswerIn({ ...answer, sessions: { ...sessions, later: 1 } }).orThrow()).toEqual({
+      ...answer,
+      sessions,
+    })
+    for (const bad of ["kept", null, [], { epoch: ID }, { ...sessions, upTo: -1 }, { ...sessions, epoch: "x" }])
+      expect(historyAnswerIn({ ...answer, sessions: bad }).orThrow()).toEqual(answer)
   })
 })
 

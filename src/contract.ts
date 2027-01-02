@@ -48,6 +48,11 @@ export const MOST_CHANGES = 200
 export const MOST_COUNTS = 64
 /** What a number in one of them can be at most. */
 export const MOST_COUNT = 1_000_000
+/** The most rows of sessions that one request tells, and the most bytes of that request. */
+export const MOST_SESSION_ROWS = 100
+export const MOST_SESSION_BYTES = 128 * 1024
+/** The most models in one of them. */
+const MOST_SESSION_MODELS = 16
 const MOST_OS_RELEASE = 64
 const MOST_CHANGE_VALUE = 64
 const MOST_REASON = 200
@@ -220,6 +225,42 @@ export type CountRow = Wire<{
   /** What those stand for together, when each of them is a number itself: the sessions, or the processes that run. Else null. */
   readonly total: number | null
 }>
+/** The tokens of one model. */
+export type SessionTokens = Wire<{
+  /** Null for all whose name is no good, or that came after the most that a node keeps. */
+  readonly model: string | null
+  readonly input: number
+  readonly output: number
+  readonly cacheRead: number
+  readonly cacheWrite5m: number
+  readonly cacheWrite1h: number
+  /** Written to the cache, where the program doesn't say for how long. */
+  readonly cacheWrite: number
+}>
+/**
+ * One session of an agent program, with what its helpers spent. It has no folder, branch or clone, and no word that anybody said. A
+ * later one of the same agent and id goes in its place.
+ */
+export type SessionRow = Wire<{
+  /** 1 or more, and higher for each later row of the same epoch. */
+  readonly seq: number
+  /** The agent program, such as `claude`, and the id that it gave the session. */
+  readonly agent: string
+  readonly id: string
+  readonly startedAt: number
+  readonly lastAt: number
+  /** Who did the last thing: `call` is a tool that was asked for, and `result` is one that gave something back. */
+  readonly last: "person" | "program" | "said" | "call" | "result" | "stopped" | null
+  readonly startedBy: "person" | "program" | null
+  /** How many requests a person typed. */
+  readonly asked: number
+  /** How many replies the tokens are of, or null where the program names none. */
+  readonly replies: number | null
+  readonly helpers: number
+  readonly tokens: ReadonlyArray<SessionTokens>
+  /** Only there when the machine's owner gave the project a name to be told. */
+  readonly project?: string
+}>
 /** How one rule by which the machine mends itself is doing. It never says what the rule runs. */
 export type HealState = Wire<{
   readonly name: string
@@ -248,6 +289,18 @@ export type HistoryRequest = {
   readonly changes?: unknown
   /** For `countsIn`: all the counts as they are now, to be put in place of what the hub held. The rest is as with `changes`. */
   readonly counts?: unknown
+  /**
+   * For `sessionsIn`: some sessions that are new or changed, to be put among those that the hub holds. With no rows it asks how far
+   * the hub is. It is only there when the machine's owner turned it on, and then in requests of its own.
+   */
+  readonly sessions?: unknown
+}
+/** The sessions of one request. */
+export type SessionsTold = {
+  /** Made with the node's file of the sessions. With another one, `seq` begins again. */
+  readonly epoch: string
+  /** For `sessionRowIn`, each by itself, in the order of their `seq`. */
+  readonly rows: ReadonlyArray<unknown>
 }
 export type HistoryAnswer = {
   readonly historyVersion: typeof HISTORY_VERSION
@@ -265,6 +318,11 @@ export type HistoryAnswer = {
   readonly changes?: "kept"
   /** The same for the counts. */
   readonly counts?: "kept"
+  /**
+   * There when the request had sessions and the hub takes them: the epoch of those, and the highest `seq` of it that the hub has
+   * looked at, kept or passed over, or 0. The node goes on after it.
+   */
+  readonly sessions?: { readonly epoch: string; readonly upTo: number }
 }
 export type JoinRequest = {
   readonly joinVersion: typeof JOIN_VERSION
@@ -460,6 +518,28 @@ const count = checkIf(
 const countKeys: Keys = { kind: plainName, agent: orNull(plainName), items: count, total: orNull(count) }
 const countsKeys: Keys = { at: whole, rows: listOf(MOST_COUNTS, "rows", open(countKeys)) }
 const countsShape: Check = (v) => open(countsKeys)(v, "counts")
+const tokenKeys: Keys = {
+  model: orNull(matches(/^[\w.:@/[\]-]{1,100}$/, "a model's name of 1 to 100 letters, digits and some signs")),
+  ...{ input: whole, output: whole, cacheRead: whole, cacheWrite5m: whole, cacheWrite1h: whole, cacheWrite: whole },
+}
+const byWhom = checkIf((v) => v === "person" || v === "program", '"person" or "program"')
+const WHO: ReadonlyArray<unknown> = ["person", "program", "said", "call", "result", "stopped"]
+const sessionKeys: Keys = {
+  seq: checkIf((v) => Number.isSafeInteger(v) && (v as number) >= 1, "a whole number, 1 or more"),
+  ...{ agent: plainName, id: matches(/^[\w-]{1,100}$/, "1 to 100 letters, digits, underscores and dashes") },
+  ...{ startedAt: whole, lastAt: whole },
+  last: orNull(checkIf((v) => WHO.includes(v), '"person", "program", "said", "call", "result" or "stopped"')),
+  ...{ startedBy: orNull(byWhom), asked: whole, replies: orNull(whole), helpers: whole },
+  tokens: listOf(MOST_SESSION_MODELS, "models", open(tokenKeys)),
+}
+/** Left out when the project has no name that may be told. */
+const namedKeys: Keys = { project: plainName }
+const sessionShape: Check = (v, at) => [
+  ...open(sessionKeys)(v, at),
+  ...(isObject(v) && Object.hasOwn(v, "project") ? plainName(v.project, "project") : []),
+]
+const sessionsKeys: Keys = { epoch: id, rows: upTo(MOST_SESSION_ROWS, "rows") }
+const sessionsKeptKeys: Keys = { epoch: id, upTo: whole }
 const healKeys: Keys = {
   name: plainName,
   state: checkIf(
@@ -555,18 +635,21 @@ export const isNear = (contract: number): boolean => Math.abs(contract - CONTRAC
 /** Only the envelope. Each order still has to be checked. */
 export const syncAnswerIn = (v: unknown): Either<Error, SyncAnswer> =>
   checked<SyncAnswer>(open(syncAnswerKeys))(v).map(known(syncAnswerKeys))
-/** Only the envelope. Each sample, the inventory, the rules, the changes and the counts still have to be checked. */
+/** Only the envelope. Each sample, the inventory, the rules, the changes, the counts and the sessions still have to be checked. */
 export const historyRequestIn = (v: unknown): Either<Error, HistoryRequest> =>
   checked<HistoryRequest>(open(historyRequestKeys), undefined, ["historyVersion", HISTORY_VERSION])(v).map(
-    known({ ...historyRequestKeys, changes: anything, counts: anything }),
+    known({ ...historyRequestKeys, changes: anything, counts: anything, sessions: anything }),
   )
 export const historyAnswerIn = (v: unknown): Either<Error, HistoryAnswer> =>
   checked<HistoryAnswer>(open(historyAnswerKeys), undefined, ["historyVersion", HISTORY_VERSION])(v).map(
-    ({ historyVersion, epoch, upTo: at, changes, counts }) => ({
+    ({ historyVersion, epoch, upTo: at, changes, counts, sessions }) => ({
       ...{ historyVersion, epoch, upTo: at },
       // Any other word is as none, and the rest still counts.
       ...(changes === "kept" ? { changes } : {}),
       ...(counts === "kept" ? { counts } : {}),
+      ...checked<NonNullable<HistoryAnswer["sessions"]>>(open(sessionsKeptKeys))(sessions)
+        .map((s) => ({ sessions: known<typeof s>(sessionsKeptKeys)(s) }))
+        .getOrElse(() => ({})),
     }),
   )
 export const sampleIn = (v: unknown): Either<Error, Sample> =>
@@ -582,6 +665,13 @@ export const changesIn = (v: unknown): Either<Error, ReadonlyArray<Change>> =>
   checked<ReadonlyArray<Change>>(changesShape)(v).map((changes) => changes.map(known(changeKeys)))
 export const countsIn = (v: unknown): Either<Error, Counts> =>
   checked<Counts>(countsShape)(v).map(({ at, rows }) => ({ at, rows: rows.map(known(countKeys)) }))
+/** Only the envelope. Each row still has to be checked, so that a bad one doesn't hold up the rest. */
+export const sessionsIn = (v: unknown): Either<Error, SessionsTold> =>
+  checked<SessionsTold>((s) => open(sessionsKeys)(s, "sessions"))(v).map(known(sessionsKeys))
+export const sessionRowIn = (v: unknown): Either<Error, SessionRow> =>
+  checked<SessionRow>(sessionShape)(v)
+    .map(known({ ...sessionKeys, ...namedKeys }))
+    .map((row) => ({ ...row, tokens: row.tokens.map(known(tokenKeys)) }))
 export const joinRequestIn = checked<JoinRequest>(joinRequestShape, undefined, ["joinVersion", JOIN_VERSION])
 export const joinAnswerIn = checked<JoinAnswer>(joinAnswerShape)
 /** The id of what may be a bad order or result, so that it can still be answered or told of. None when that is bad too. */

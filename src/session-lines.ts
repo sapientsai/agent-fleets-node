@@ -35,6 +35,8 @@ export type SessionFacts = Wire<{
   readonly asked: number
   readonly last: Who | null
   readonly startedBy: "person" | "program" | null
+  /** How many replies have their tokens here, or null when the program told tokens with no name of the reply. */
+  readonly replies: number | null
   readonly tokens: ReadonlyArray<ModelTokens>
   /** Lines that were passed over, because they were too long or no JSON. */
   readonly tooLong: number
@@ -88,7 +90,7 @@ const CUT_OFF = "[Request interrupted"
 export const NO_READING: Reading = {
   facts: {
     ...{ id: null, folder: null, branch: null, startedAt: null, lastAt: null },
-    ...{ asked: 0, last: null, startedBy: null, tokens: [], tooLong: 0, broken: 0 },
+    ...{ asked: 0, last: null, startedBy: null, replies: 0, tokens: [], tooLong: 0, broken: 0 },
   },
   ...{ replies: [], model: null, sums: null, isByReply: false, isHelper: false, helps: null },
 }
@@ -260,7 +262,9 @@ const withReply = (
     .filter((reply) => reply.id !== id)
     .concat({ id, isHere, tokens: calls })
     .slice(-MOST_REPLIES)
-  return { ...r, replies, facts: { ...r.facts, tokens } }
+  const isNew = isHere && known.isNone()
+  const counted = r.facts.replies === null ? null : r.facts.replies + (isNew ? 1 : 0)
+  return { ...r, replies, facts: { ...r.facts, replies: counted, tokens } }
 }
 const spentIn = (r: Reading, message: Fields, limits: LineLimits): Reading => {
   // The program writes a reply of its own, such as that the network is down, under a name that is no model.
@@ -321,8 +325,9 @@ const codexSpent = (r: Reading, info: Fields, { models }: LineLimits): Reading =
           () => codexSums(info.last_token_usage).getOrElse(() => NOTHING),
           (before) => added(sums, before, -1),
         )
-      const tokens = isAnything(step) ? tally(r.facts.tokens, { model: r.model, ...step }, 1, models) : r.facts.tokens
-      return { ...r, sums, facts: { ...r.facts, tokens } }
+      if (!isAnything(step)) return { ...r, sums }
+      const tokens = tally(r.facts.tokens, { model: r.model, ...step }, 1, models)
+      return { ...r, sums, facts: { ...r.facts, replies: null, tokens } }
     },
   )
 /** A run with no prompt, or one that another agent started, has no person at it. */

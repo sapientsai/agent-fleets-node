@@ -12,7 +12,15 @@ import { afterAll, vi } from "vitest"
 
 import { nodeCommand } from "../src/command"
 import { saveConfig } from "../src/config"
-import type { HistoryRequest, Order, OrderResult, Sample } from "../src/contract"
+import {
+  type HistoryRequest,
+  type Order,
+  type OrderResult,
+  type Sample,
+  type SessionRow,
+  sessionRowIn,
+  sessionsIn,
+} from "../src/contract"
 import { type Places, placesIn } from "../src/files"
 import type { RootTools } from "../src/root"
 import type { ProcessSource } from "../src/running"
@@ -160,6 +168,11 @@ export type FakeHub = {
   takesChanges: boolean
   /** The same for the counts. */
   takesCounts: boolean
+  /** The same for the sessions. */
+  takesSessions: boolean
+  /** For each epoch of the sessions, how far it is, and for each session the row that it holds, by agent and id. */
+  readonly sessionsUpTo: Map<string, number>
+  readonly sessionRows: Map<string, SessionRow>
   /** What it says to one in place of that, while it is set: a status, an answer, or nothing at all with null. */
   onHistory: ((r: HistoryRequest) => unknown) | null
   readonly close: () => void
@@ -173,7 +186,15 @@ const tellHistory = (hub: FakeHub, r: HistoryRequest, res: ServerResponse): void
     const last = r.samples.at(-1) as Sample | undefined
     const upTo = Math.max(hub.keptUpTo.get(r.epoch) ?? 0, last?.seq ?? 0)
     hub.keptUpTo.set(r.epoch, upTo)
+    const told = hub.takesSessions ? sessionsIn(r.sessions).toOption().orNull() : null
+    for (const row of told?.rows ?? []) {
+      const good = sessionRowIn(row).orThrow()
+      hub.sessionRows.set(`${good.agent}/${good.id}`, good)
+    }
+    const seq = Math.max(hub.sessionsUpTo.get(told?.epoch ?? "") ?? 0, (told?.rows.at(-1) as SessionRow)?.seq ?? 0)
+    if (told !== null) hub.sessionsUpTo.set(told.epoch, seq)
     const kept = {
+      ...(told === null ? {} : { sessions: { epoch: told.epoch, upTo: seq } }),
       ...(hub.takesChanges && Array.isArray(r.changes) ? { changes: "kept" } : {}),
       ...(hub.takesCounts && (r.counts ?? null) !== null ? { counts: "kept" } : {}),
     }
@@ -212,7 +233,15 @@ export const fakeHub = async (): Promise<FakeHub> => {
     orders: [],
     results: [],
     answer: null,
-    ...{ histories: [], keptUpTo: new Map(), takesChanges: true, takesCounts: true, onHistory: null },
+    ...{
+      histories: [],
+      keptUpTo: new Map(),
+      takesChanges: true,
+      takesCounts: true,
+      takesSessions: true,
+      onHistory: null,
+    },
+    ...{ sessionsUpTo: new Map(), sessionRows: new Map() },
     close,
   }
   return hub
