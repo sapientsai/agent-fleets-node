@@ -229,8 +229,8 @@ importers:
         specifier: 7.1.2000
         version: 7.1.2000
       ts-builds:
-        specifier: ^5.1.1
-        version: 5.3.1(@types/node@24.19.5)(tsdown@0.23.12(tsx@4.23.16)(typescript@6.0.3))(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16))
+        specifier: ^5.4.0
+        version: 5.4.0(@types/node@24.19.5)(tsdown@0.23.12(tsx@4.23.16)(typescript@6.0.3))(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16))
       tsdown:
         specifier: ^0.23.7
         version: 0.23.12(tsx@4.23.16)(typescript@6.0.3)
@@ -1551,8 +1551,8 @@ packages:
     resolution: {integrity: sha512-sf4i37nQ2LBx4m3wB74y+ubopq6W/dIzXg0FDGjsYnZHVa1Da8FH853wlL2gtUhg+xJXjfk3kUZS3BRoQeoQBQ==}
     engines: {node: '>=6'}
 
-  ts-builds@5.3.1:
-    resolution: {integrity: sha512-B1rLbUTsFTBzJmciOpJ6xk0irNiF2RBrGk9VC1nR+wt1gCg4t2ds8ongfTM9o0EO/CD4if1Cih0Hpf2pflEI4w==}
+  ts-builds@5.4.0:
+    resolution: {integrity: sha512-wsRPREeIQhVksclXe5wEO69jxa9FAltVypEziUaBMQR+deHIUZZhwf+3GJl6Tsy+SGy6TQ3i5JgUtOqlFClgBQ==}
     engines: {node: ^22.12.0 || ^24.0.0 || >=26.0.0}
     hasBin: true
     peerDependencies:
@@ -2685,7 +2685,7 @@ snapshots:
 
   totalist@3.0.1: {}
 
-  ts-builds@5.3.1(@types/node@24.19.5)(tsdown@0.23.12(tsx@4.23.16)(typescript@6.0.3))(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)):
+  ts-builds@5.4.0(@types/node@24.19.5)(tsdown@0.23.12(tsx@4.23.16)(typescript@6.0.3))(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)):
     dependencies:
       '@typescript/native': typescript@7.1.2
       '@vitest/coverage-v8': 5.1.2(vitest@5.1.2)
