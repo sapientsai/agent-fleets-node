@@ -182,7 +182,7 @@ export type HistoryBytes = Wire<{
   /** The same, as from a node of 0.4.0 or before. */
   readonly counts: Counts | null
   /** Those of its rows that are good. Null from every node that was not told to tell them. */
-  readonly sessions: { readonly epoch: string; readonly rows: ReadonlyArray<SessionRow> } | null
+  readonly sessions: { readonly epoch: string; readonly after: number; readonly rows: ReadonlyArray<SessionRow> } | null
 }>
 /** Bodies of `POST v1/history`, and what a hub must read in each. The first five are of nodes that don't tell their changes, and the first seven of nodes that don't tell their counts. */
 export const historyRequests: ReadonlyArray<HistoryBytes> = [
@@ -297,10 +297,11 @@ export const historyRequests: ReadonlyArray<HistoryBytes> = [
   },
   {
     name: "two sessions, of which one is of a project that may be named",
-    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[],"inventory":null,"heal":null,"changes":null,"counts":null,"sessions":{"epoch":"3b9d1f62-84a7-4c05-b2de-6f10c9a8e743","rows":[{"seq":41,"agent":"claude","id":"0f0f0f0f-0000-4000-8000-00000000000c","startedAt":1798000000000,"lastAt":1798000360000,"last":"said","startedBy":"person","asked":3,"replies":12,"helpers":1,"tokens":[{"model":"model-a","input":120,"output":4500,"cacheRead":90000,"cacheWrite5m":0,"cacheWrite1h":800,"cacheWrite":0},{"model":null,"input":1,"output":2,"cacheRead":0,"cacheWrite5m":0,"cacheWrite1h":0,"cacheWrite":0}],"project":"shop"},{"seq":43,"agent":"codex","id":"0f0f0f0f-0000-4000-8000-00000000000d","startedAt":1798000000000,"lastAt":1798000000000,"last":null,"startedBy":null,"asked":0,"replies":null,"helpers":0,"tokens":[]}]}}`,
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[],"inventory":null,"heal":null,"changes":null,"counts":null,"sessions":{"epoch":"3b9d1f62-84a7-4c05-b2de-6f10c9a8e743","after":40,"rows":[{"seq":41,"agent":"claude","id":"0f0f0f0f-0000-4000-8000-00000000000c","startedAt":1798000000000,"lastAt":1798000360000,"last":"said","startedBy":"person","asked":3,"replies":12,"helpers":1,"tokens":[{"model":"model-a","input":120,"output":4500,"cacheRead":90000,"cacheWrite5m":0,"cacheWrite1h":800,"cacheWrite":0},{"model":null,"input":1,"output":2,"cacheRead":0,"cacheWrite5m":0,"cacheWrite1h":0,"cacheWrite":0}],"project":"shop"},{"seq":43,"agent":"codex","id":"0f0f0f0f-0000-4000-8000-00000000000d","startedAt":1798000000000,"lastAt":1798000000000,"last":null,"startedBy":null,"asked":0,"replies":null,"helpers":0,"tokens":[]}]}}`,
     ...{ epoch: EPOCH, samples: [], inventory: null, heal: null, changes: null, counts: null },
     sessions: {
       epoch: SESSIONS_EPOCH,
+      after: 40,
       rows: [
         {
           ...{ seq: 41, agent: "claude", id: "0f0f0f0f-0000-4000-8000-00000000000c" },
@@ -325,9 +326,9 @@ export const historyRequests: ReadonlyArray<HistoryBytes> = [
   },
   {
     name: "how far the hub is with the sessions",
-    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[],"inventory":null,"heal":null,"changes":null,"counts":null,"sessions":{"epoch":"3b9d1f62-84a7-4c05-b2de-6f10c9a8e743","rows":[]}}`,
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[],"inventory":null,"heal":null,"changes":null,"counts":null,"sessions":{"epoch":"3b9d1f62-84a7-4c05-b2de-6f10c9a8e743","after":0,"rows":[]}}`,
     ...{ epoch: EPOCH, samples: [], inventory: null, heal: null, changes: null, counts: null },
-    sessions: { epoch: SESSIONS_EPOCH, rows: [] },
+    sessions: { epoch: SESSIONS_EPOCH, after: 0, rows: [] },
   },
 ]
 export type HistoryAnswerBytes = { readonly name: string; readonly bytes: string; readonly answer: HistoryAnswer }

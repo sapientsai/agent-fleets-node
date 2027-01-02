@@ -92,7 +92,7 @@ export const openSessionTelling = (againMs: number, warn: (text: string) => void
     place.set(Option({ epoch: ours.epoch, at }))
     if (from.contains(at)) return failed("the hub kept none of them", againMs)
     fault.set(None())
-    // One that went back is told from there, after the next samples.
+    // One that went back took none of the rows, and is told from there after the next samples.
     return from.fold(
       () => true,
       (f) => at > f,
@@ -109,7 +109,11 @@ export const openSessionTelling = (againMs: number, warn: (text: string) => void
     if (isCut() || (from.isSome() && rows.length === 0)) return
     const said = await ask({
       ...{ hub: config.hub, path: "v1/history", credential: Option(config.credential) },
-      ...{ body: bodyOf(history, { epoch: ours.epoch, rows }), stop, limitMs: LIMIT_MS },
+      ...{
+        body: bodyOf(history, { epoch: ours.epoch, after: from.getOrElse(() => 0), rows }),
+        stop,
+        limitMs: LIMIT_MS,
+      },
     })
     if (isCut()) return
     const goesOn = said

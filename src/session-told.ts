@@ -11,6 +11,7 @@ import { type SessionRow, sessionRowIn } from "./contract"
 import { nearestIn } from "./find"
 import type { Project } from "./local"
 import type { Session } from "./session-db"
+import { type ModelTokens, together } from "./session-lines"
 
 /** A row with no number yet. */
 export type Unnumbered = Omit<SessionRow, "seq">
@@ -25,6 +26,13 @@ export type LeftOut = {
 }
 export type Tellable = { readonly rows: ReadonlyArray<Unnumbered>; readonly leftOut: LeftOut }
 
+/** Such as `/srv/models/a.gguf`. A program can call a model on the machine itself so, and a folder is never told. */
+const PATH = /^[/.]|:\//
+/** Those whose name is a path go together under none. */
+const toldTokens = (all: ReadonlyArray<ModelTokens>): ReadonlyArray<ModelTokens> => {
+  const named = all.map((t) => (t.model !== null && PATH.test(t.model) ? { ...t, model: null } : t))
+  return together([named], all.length)
+}
 /** The name that the owner gave the nearest folder above, or the folder itself. */
 const projectOf = (folder: string, names: Map<string, string>): Option<string> =>
   nearestIn(Set(names.keys()), resolve(folder)).flatMap((dir) => names.get(dir))
@@ -39,7 +47,7 @@ const rowOf = (s: Session, names: Map<string, string>): Either<Error, Unnumbered
   const row = {
     ...{ agent: s.agent, id: s.id, startedAt: s.startedAt, lastAt: s.lastAt, last: s.last, startedBy: s.startedBy },
     ...{ asked: s.asked, replies: s.replies, helpers: s.helpers },
-    tokens: s.tokens.map(({ model, input, output, cacheRead, cacheWrite5m, cacheWrite1h, cacheWrite }) => ({
+    tokens: toldTokens(s.tokens).map(({ model, input, output, cacheRead, cacheWrite5m, cacheWrite1h, cacheWrite }) => ({
       ...{ model, input, output, cacheRead, cacheWrite5m, cacheWrite1h, cacheWrite },
     })),
     ...project,

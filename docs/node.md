@@ -374,6 +374,7 @@ This is all of it, in the key `sessions` of `POST v1/history`:
 ```json
 {
   "epoch": "3b9d1f62-84a7-4c05-b2de-6f10c9a8e743",
+  "after": 40,
   "rows": [
     {
       "seq": 41,
@@ -403,13 +404,15 @@ This is all of it, in the key `sessions` of `POST v1/history`:
 }
 ```
 
-- **Never told:** a folder, a branch, a git clone, a title, a price, or a word that anybody said or typed.
+- **Never told:** a folder, a branch, a git clone, a title, a price, or a word that anybody said or typed. A model on your own machine can have the path of its file as its name. Its tokens are then told under `null`.
 - **A name of a project is told only if you wrote it in `projects`.** It is the word that you wrote there, and nothing that the node read. A session whose folder is that path, or is below it, has the name. When more than one fits, the longest path counts. All other sessions have no key `project` at all.
 - **An entry of `projects`** has a `name` of 1 to 63 small letters, digits and dashes, and the full `path` of a folder. `~` is not one. Two paths may have the same name. One that isn't right names nothing, and `fleet-node status` says why.
 - **When you take a project off the list,** its sessions are told again without the name. The hub may still keep what it was told before.
 - **`seq`** is a number that a row gets when something in it changed, one higher each time. **`epoch`** is a made-up name for this `sessions.db`. The hub answers with the epoch and the highest `seq` that it has, as `"sessions": { "epoch": "…", "upTo": 41 }`, and the node goes on after that. So each row is told once, and again only when it changed. The hub puts it in the place of the one before.
+- **`after`** is the number that the node goes on after: what it takes the hub to have, and 0 when it only asks. **A hub that holds less of that epoch takes none of the rows,** and answers with what it holds. The node then tells it all after that. So a hub that was put back from a copy gets back what it lost, once a session here changes or the node starts again.
+- **When `sessions.db` itself was put back from a copy,** some rows can stay untold until they change again, because neither side can see it.
 - **All is told anew** to another hub, and when `sessions.db` was made anew. Turning `sessionIndex` off takes that file away, so it does that too. Turning only `tellSessions` off and on does not.
-- **Not told:** a session with no time in it, and one with something that can't be told, such as more than 16 models. When two files have the same id, only the one that was active last is told. `fleet-node status` says how many were left out, and why.
+- **Not told:** a session with no time in it, and one with something that can't be told, such as an id with other signs than letters, digits, dashes and underscores. When two files have the same id, only the one that was active last is told. `fleet-node status` says how many were left out, and why.
 - **A session that goes away here** is not taken back from the hub.
 - **When:** after a look at the sessions, once a minute at most, in requests of their own. The samples and all the rest go first. What isn't done when the next ones are due is cut off, and goes on after them.
 - **How much:** at most 100 rows and 128 KB in one request.

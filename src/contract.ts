@@ -227,7 +227,7 @@ export type CountRow = Wire<{
 }>
 /** The tokens of one model. */
 export type SessionTokens = Wire<{
-  /** Null for all whose name is no good, or that came after the most that a node keeps. */
+  /** Null for all whose name is no good or is the path of a file, or that came after the most that a node keeps. */
   readonly model: string | null
   readonly input: number
   readonly output: number
@@ -299,6 +299,11 @@ export type HistoryRequest = {
 export type SessionsTold = {
   /** Made with the node's file of the sessions. With another one, `seq` begins again. */
   readonly epoch: string
+  /**
+   * What the node takes the hub to have, so it left out nothing between this and the rows. 0 when it only asks. A hub that holds less
+   * of this epoch was put back from a copy, or lost some. It must take none of the rows then, and answer with what it holds.
+   */
+  readonly after: number
   /** For `sessionRowIn`, each by itself, in the order of their `seq`. */
   readonly rows: ReadonlyArray<unknown>
 }
@@ -518,8 +523,13 @@ const count = checkIf(
 const countKeys: Keys = { kind: plainName, agent: orNull(plainName), items: count, total: orNull(count) }
 const countsKeys: Keys = { at: whole, rows: listOf(MOST_COUNTS, "rows", open(countKeys)) }
 const countsShape: Check = (v) => open(countsKeys)(v, "counts")
+/** A model on the machine itself can have the path of its file as its name, and a path may not be told. */
+const modelName = matches(
+  /^(?![/.])(?!.*:\/)[\w.:@/[\]-]{1,100}$/,
+  "a model's name of 1 to 100 letters, digits and some signs, and no path",
+)
 const tokenKeys: Keys = {
-  model: orNull(matches(/^[\w.:@/[\]-]{1,100}$/, "a model's name of 1 to 100 letters, digits and some signs")),
+  model: orNull(modelName),
   ...{ input: whole, output: whole, cacheRead: whole, cacheWrite5m: whole, cacheWrite1h: whole, cacheWrite: whole },
 }
 const byWhom = checkIf((v) => v === "person" || v === "program", '"person" or "program"')
@@ -538,7 +548,7 @@ const sessionShape: Check = (v, at) => [
   ...open(sessionKeys)(v, at),
   ...(isObject(v) && Object.hasOwn(v, "project") ? plainName(v.project, "project") : []),
 ]
-const sessionsKeys: Keys = { epoch: id, rows: upTo(MOST_SESSION_ROWS, "rows") }
+const sessionsKeys: Keys = { epoch: id, after: whole, rows: upTo(MOST_SESSION_ROWS, "rows") }
 const sessionsKeptKeys: Keys = { epoch: id, upTo: whole }
 const healKeys: Keys = {
   name: plainName,

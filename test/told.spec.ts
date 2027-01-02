@@ -74,6 +74,15 @@ describe("a row for the hub", () => {
       expect(rowsOf([session({ folder })], [SHOP])[0]).not.toHaveProperty("project")
     expect(rowsOf([session()])[0]).not.toHaveProperty("project")
   })
+  it("names no model by the path of its file, and keeps its tokens", () => {
+    const of = (model: string | null) => ({ ...TOKENS, model })
+    const tokens = [of("maker/a"), of("/srv/models/b.gguf"), of(null), of("file:///srv/c")]
+    const [row] = rowsOf([session({ tokens })])
+    expect(row?.tokens).toEqual([
+      of("maker/a"),
+      { model: null, input: 3, output: 6, cacheRead: 9, cacheWrite5m: 12, cacheWrite1h: 15, cacheWrite: 18 },
+    ])
+  })
   it("is not there without a time or a good id, and only for the one that was active last of two with one id", () => {
     const { rows, leftOut } = tellable(
       [
@@ -399,19 +408,44 @@ describe("telling the hub the sessions", () => {
     // Back at the first, nothing is remembered of it.
     expect(seqsIn(await w.go())).toEqual([null, []])
   })
-  it("goes on from where a hub is that went back, after the next samples", async () => {
-    const w = await telling(3)
+  it("tells a hub that was put back from a copy all that it lost, also when new rows come before that is known", async () => {
+    const w = await telling(80)
     await w.go()
-    w.hub.sessionsUpTo.set(OURS, 1)
-    w.index.rows.push(rowAt(4))
-    w.index.last = 4
-    w.hub.onHistory = (r) => {
-      w.hub.onHistory = null
-      return answered(r, { epoch: OURS, upTo: 1 })
+    // The copy has 50 of them.
+    for (let seq = 51; seq <= 80; seq++) w.hub.sessionRows.delete(`claude/s-${seq}`)
+    w.hub.sessionsUpTo.set(OURS, 50)
+    const add = (seq: number) => {
+      w.index.rows.push(rowAt(seq))
+      w.index.last = seq
     }
-    expect(seqsIn(await w.go(MINUTE))).toEqual([[4]])
-    expect(w.t.sessionsFault().isNone()).toBe(true)
-    expect(seqsIn(await w.go(MINUTE))).toEqual([[2, 3, 4]])
+    add(81)
+    expect(w.hub.histories.at(-1)?.sessions).toMatchObject({ after: 0 })
+    const [first] = await w.go(MINUTE)
+    expect(first?.sessions).toMatchObject({ after: 80, rows: [{ seq: 81 }] })
+    // It took none, and that is no fault.
+    expect([w.hub.sessionRows.size, w.t.sessionsUpTo(OURS).orNull(), w.t.sessionsFault().isNone()]).toEqual([
+      50,
+      50,
+      true,
+    ])
+    add(82)
+    const [next, ...more] = await w.go(MINUTE)
+    expect(next?.sessions).toMatchObject({ after: 50 })
+    expect([seqsIn([next!])[0], more]).toEqual([Array.from({ length: 32 }, (_, i) => 51 + i), []])
+    expect([w.hub.sessionRows.size, w.t.sessionsUpTo(OURS).orNull(), w.warn.mock.calls]).toEqual([82, 82, []])
+  })
+  it("tells all to a hub that lost everything, and also when the numbers have holes", async () => {
+    const w = await telling(9)
+    w.index.rows = [2, 5, 9].map((seq) => rowAt(seq))
+    await w.go()
+    w.hub.sessionsUpTo.clear()
+    w.hub.sessionRows.clear()
+    w.index.rows = [2, 9, 12].map((seq) => rowAt(seq))
+    w.index.last = 12
+    expect(seqsIn(await w.go(MINUTE))).toEqual([[12]])
+    expect(w.hub.sessionRows.size).toBe(0)
+    expect(seqsIn(await w.go(MINUTE))).toEqual([[2, 9, 12]])
+    expect([...w.hub.sessionRows.values()].map((r) => r.seq)).toEqual([2, 9, 12])
   })
   it("tells all to a hub that first says another epoch or a number that was never given", async () => {
     for (const first of [
@@ -521,6 +555,7 @@ describe("telling the hub the sessions", () => {
       w.hub.onHistory = null
       w.index.rows = [rowAt(2), { ...rowAt(3, "s-1"), asked: 9 }]
       w.index.last = 3
+      w.hub.sessionsUpTo.set(OURS, 2)
       return answered(r, { epoch: OURS, upTo: 2 })
     }
     expect(seqsIn(await w.go())).toEqual([null, [], [1, 2], [3]])

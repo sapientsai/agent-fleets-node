@@ -734,11 +734,18 @@ describe("the sessions of a request", () => {
   }
   const fault = (more: object) => why(sessionRowIn({ ...ROW, ...more }))
   it("have an epoch and at most 100 rows, and each row is checked by itself", () => {
-    expect(sessionsIn({ epoch: ID, rows: [1, "x"], later: 1 }).orThrow()).toEqual({ epoch: ID, rows: [1, "x"] })
-    expect(why(sessionsIn({ epoch: ID, rows: Array(MOST_SESSION_ROWS).fill(ROW) }))).toBeNull()
+    expect(sessionsIn({ epoch: ID, after: 0, rows: [1, "x"], later: 1 }).orThrow()).toEqual({
+      epoch: ID,
+      after: 0,
+      rows: [1, "x"],
+    })
+    expect(why(sessionsIn({ epoch: ID, after: 0, rows: Array(MOST_SESSION_ROWS).fill(ROW) }))).toBeNull()
     for (const rows of [Array(MOST_SESSION_ROWS + 1).fill(ROW), null, {}])
-      expect(why(sessionsIn({ epoch: ID, rows }))).toBe("sessions.rows must be a list of at most 100 rows")
-    expect(why(sessionsIn({ epoch: "x", rows: [] }))).toBe("sessions.epoch must be a UUID in small letters")
+      expect(why(sessionsIn({ epoch: ID, after: 0, rows }))).toBe("sessions.rows must be a list of at most 100 rows")
+    expect(why(sessionsIn({ epoch: "x", after: 0, rows: [] }))).toBe("sessions.epoch must be a UUID in small letters")
+    expect(why(sessionsIn({ epoch: ID, rows: [] }))).toBe("sessions.after is not there")
+    for (const after of [-1, 1.5, "1", null])
+      expect(why(sessionsIn({ epoch: ID, after, rows: [] }))).toBe("sessions.after must be a whole number, 0 or more")
     for (const v of [null, [], "x"]) expect(why(sessionsIn(v))).toBe("sessions must be an object")
   })
   it("have all keys in each row but the project, which has a plain name when it is there", () => {
@@ -756,6 +763,13 @@ describe("the sessions of a request", () => {
       ...Object.keys(TOKENS).map((key) => ({ tokens: [without(TOKENS, key)] })),
     ])
       expect([bad, fault(bad)]).toEqual([bad, expect.stringContaining(Object.keys(bad)[0]!)])
+  })
+  it("have no path as the name of a model", () => {
+    const named = (model: string) => fault({ tokens: [{ ...TOKENS, model }] })
+    for (const good of ["model-a", "maker/model-a:1b", "maker.model[1m]@2"])
+      expect([good, named(good)]).toEqual([good, null])
+    for (const bad of ["/srv/models/a.gguf", "./a", "../a", "file:///srv/a", "c:/models/a"])
+      expect([bad, named(bad)]).toEqual([bad, expect.stringContaining("and no path")])
   })
   it("have no key that isn't known by the time they are kept, and never repeat what was sent", () => {
     const more = { ...ROW, folder: "/srv/a", tokens: [{ ...TOKENS, price: 1 }] }

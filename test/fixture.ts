@@ -187,11 +187,14 @@ const tellHistory = (hub: FakeHub, r: HistoryRequest, res: ServerResponse): void
     const upTo = Math.max(hub.keptUpTo.get(r.epoch) ?? 0, last?.seq ?? 0)
     hub.keptUpTo.set(r.epoch, upTo)
     const told = hub.takesSessions ? sessionsIn(r.sessions).toOption().orNull() : null
-    for (const row of told?.rows ?? []) {
+    // The rule for a hub: when the node goes on after more than is held here, take none, and say what is held.
+    const held = hub.sessionsUpTo.get(told?.epoch ?? "") ?? 0
+    const rows = (told?.after ?? 0) > held ? [] : (told?.rows ?? [])
+    for (const row of rows) {
       const good = sessionRowIn(row).orThrow()
       hub.sessionRows.set(`${good.agent}/${good.id}`, good)
     }
-    const seq = Math.max(hub.sessionsUpTo.get(told?.epoch ?? "") ?? 0, (told?.rows.at(-1) as SessionRow)?.seq ?? 0)
+    const seq = Math.max(held, (rows.at(-1) as SessionRow | undefined)?.seq ?? 0)
     if (told !== null) hub.sessionsUpTo.set(told.epoch, seq)
     const kept = {
       ...(told === null ? {} : { sessions: { epoch: told.epoch, upTo: seq } }),

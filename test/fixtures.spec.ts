@@ -89,6 +89,7 @@ describe("the fixtures", () => {
           ? null
           : {
               epoch: sessionsIn(sessions).orThrow().epoch,
+              after: sessionsIn(sessions).orThrow().after,
               rows: sessionsIn(sessions)
                 .orThrow()
                 .rows.flatMap((r) => sessionRowIn(r).toOption().toArray()),
