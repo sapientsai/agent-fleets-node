@@ -1,6 +1,6 @@
 {
   "name": "fleet-node",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "A small program for each machine: it asks a hub for work every 10 seconds, sends how busy the machine is, and does only what a file on the machine allows.",
   "keywords": [
     "agent",
