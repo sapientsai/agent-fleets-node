@@ -17,7 +17,7 @@ import { type ModelTokens, together } from "./session-lines"
 export type Unnumbered = Omit<SessionRow, "seq">
 /** Why some have no row. */
 export type LeftOut = {
-  /** All their lines were copied from others, so nothing happened in them. */
+  /** No line of theirs has a time of its own, and no helper of theirs has one. */
   readonly noTime: number
   /** Another file has the same id, and was active later. */
   readonly sameId: number
@@ -51,6 +51,7 @@ const rowOf = (s: Session, names: Map<string, string>): Either<Error, Unnumbered
       ...{ model, input, output, cacheRead, cacheWrite5m, cacheWrite1h, cacheWrite },
     })),
     ...project,
+    ...(s.timesFrom === undefined ? {} : { timesFrom: s.timesFrom }),
   }
   // Any number will do for the check.
   return sessionRowIn({ seq: 1, ...row }).map(({ seq: _, ...checked }) => checked)

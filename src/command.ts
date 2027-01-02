@@ -535,7 +535,7 @@ const sessionRow = (s: Session): ReadonlyArray<string> => [
   s.asked === 1 ? "1 request" : `${s.asked} requests`,
   s.helpers === 0 ? "" : s.helpers === 1 ? "1 helper" : `${s.helpers} helpers`,
   Option(s.last).fold(
-    () => "",
+    () => (s.timesFrom === undefined ? "" : "a helper was active last"),
     (who) => SAYS[who],
   ),
   `${s.tokens.reduce((sum, t) => sum + t.output, 0)} tokens out`,

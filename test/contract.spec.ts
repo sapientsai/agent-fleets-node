@@ -748,6 +748,14 @@ describe("the sessions of a request", () => {
       expect(why(sessionsIn({ epoch: ID, after, rows: [] }))).toBe("sessions.after must be a whole number, 0 or more")
     for (const v of [null, [], "x"]) expect(why(sessionsIn(v))).toBe("sessions must be an object")
   })
+  it("say whose times they have, when these are not the session's own, and by no other word", () => {
+    const row = { ...ROW, last: null, startedBy: null, asked: 0, timesFrom: "helpers" }
+    expect(sessionRowIn(row).orThrow()).toEqual(row)
+    expect(sessionRowIn({ ...row, project: "shop" }).orThrow()).toEqual({ ...row, project: "shop" })
+    expect(sessionRowIn(ROW).orThrow()).not.toHaveProperty("timesFrom")
+    for (const timesFrom of ["copy", "", null, true, undefined])
+      expect(fault({ timesFrom })).toBe('timesFrom must be "helpers"')
+  })
   it("have all keys in each row but the project, which has a plain name when it is there", () => {
     expect(sessionRowIn(ROW).orThrow()).toEqual(ROW)
     expect(sessionRowIn({ ...ROW, project: "shop" }).orThrow()).toEqual({ ...ROW, project: "shop" })
@@ -776,7 +784,7 @@ describe("the sessions of a request", () => {
     expect(sessionRowIn(more).orThrow()).toEqual(ROW)
     fc.assert(fc.property(fc.anything(), (v) => void [sessionsIn(v), sessionRowIn(v), fault({ tokens: v })]))
     const mark = "SECRET-WORDS\n"
-    for (const key of [...Object.keys(ROW), "project", mark])
+    for (const key of [...Object.keys(ROW), "project", "timesFrom", mark])
       expect(String(fault({ [key]: mark }))).not.toContain("SECRET")
     expect(String(fault({ tokens: [{ ...TOKENS, model: mark, [mark]: mark }] }))).not.toContain("SECRET")
   })

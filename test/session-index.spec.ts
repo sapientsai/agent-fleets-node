@@ -26,7 +26,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { dbPath } from "../src/database"
 import type { Places } from "../src/files"
 import { type NodeStatus, openNode, statusPath } from "../src/node"
-import { openSessions, readSessions } from "../src/session-db"
+import { openSessions, readSessions, type Session } from "../src/session-db"
 import { INDEX_LIMITS, type IndexLimits, type IndexOptions, lookIntoSessions } from "../src/session-index"
 import { call, noProcesses, places, reading } from "./fixture"
 import { type Files, hasSystem, homeWith, node, someSyncs, until, write } from "./home"
@@ -350,11 +350,13 @@ describe("a helper with a file of its own", () => {
         { model: "model-b", ...tokens, output: 1007 },
       ],
     })
-    // Nor is anything else of it kept in the file.
+    // Nor is anything else of it kept in the file, but for its times.
     const db = new DatabaseSync(dbPath(w.p, "sessions.db"), { readOnly: true })
     const kept = "SELECT folder, branch, startedAt, lastAt, asked, last, startedBy FROM file WHERE isHelper = 1"
-    const nothing = { folder: null, branch: null, startedAt: null, lastAt: null, asked: 0, last: null, startedBy: null }
-    expect(db.prepare(kept).all()).toEqual([nothing, nothing])
+    const nothing = { folder: null, branch: null, asked: 0, last: null, startedBy: null }
+    expect(db.prepare(kept).all()).toEqual(
+      [50, 2].map(() => ({ ...nothing, startedAt: expect.any(Number), lastAt: expect.any(Number) })),
+    )
     db.close()
     // It grew, and then it went away.
     appendFileSync(join(w.home, `${HELPERS}/agent-1.jsonl`), reply("h-4", 20_000))
@@ -408,6 +410,109 @@ describe("a helper with a file of its own", () => {
     expect(await w.look({ helpers: 1 })).toMatchObject({ files: 4, indexed: 3, helpers: 1, why })
     expect(out(w.row("one"))).toBe(30)
     w.store.close()
+  })
+})
+
+/** As a file looks that was written anew: no version, no tokens, and the time of the writing. */
+const anew = (id: string, s: number): string =>
+  ["user", "assistant"]
+    .map((type, i) =>
+      json({
+        ...{ type, sessionId: id, cwd: "/srv/shop/web", isSidechain: false, userType: "external" },
+        ...{ timestamp: new Date(Date.parse(at(s)) + i).toISOString(), message: { role: type, content: SECRET } },
+      }),
+    )
+    .join("")
+const by = (id: string, output: number, model: string, s: number): string =>
+  reply(id, output, model).replace(at(3), at(s))
+const ms = (s: number): number => Date.parse(at(s))
+const timesOf = (r?: Session) => r && [r.startedAt, r.lastAt, r.timesFrom]
+
+describe("a session with no time of its own", () => {
+  const ANEW: Files = {
+    ...TWO,
+    [`${P}/new.jsonl`]: anew("new", 900),
+    [`${P}/new/subagents/agent-1.jsonl`]: typed("new", 40) + by("h-1", 100, "model-a", 45),
+    [`${P}/new/subagents/run/agent-2.jsonl`]: by("h-2", 7, "model-b", 30) + by("h-3", 7, "model-b", 60),
+  }
+  it("has the first and the last time of its helpers, says so, and guesses nothing else", async () => {
+    const w = world(ANEW)
+    await w.look()
+    const row = w.row("new")
+    expect(timesOf(row)).toEqual([ms(30), ms(60), "helpers"])
+    expect(row).toMatchObject({ asked: 0, last: null, startedBy: null, folder: null, replies: 3, helpers: 2 })
+    // It stands where these times put it, also when not all are shown.
+    expect(w.rows().map((r) => r.id)).toEqual(["new", "one", CODEX])
+    expect(readSessions(w.p, 1).orThrow()).toMatchObject({ all: 3, sessions: [{ id: "new" }] })
+    // The first time stays when only what is new of a helper is read.
+    appendFileSync(join(w.home, `${P}/new/subagents/run/agent-2.jsonl`), by("h-4", 1, "model-b", 80))
+    await w.look()
+    expect(timesOf(w.row("new"))).toEqual([ms(30), ms(80), "helpers"])
+    // Once it goes on, its own time counts, and only that.
+    appendFileSync(join(w.home, `${P}/new.jsonl`), typed("new", 70))
+    await w.look()
+    expect(timesOf(w.row("new"))).toEqual([ms(70), ms(70), undefined])
+    expect(w.row("new")).not.toHaveProperty("timesFrom")
+    w.store.close()
+  })
+  it("still has none when no helper has one, and then it stands last", async () => {
+    const w = world({
+      ...ANEW,
+      [`${P}/a.jsonl`]: anew("a", 900),
+      [`${P}/b.jsonl`]: anew("b", 900),
+      [`${P}/b/subagents/agent-3.jsonl`]: anew("b", 950),
+    })
+    await w.look()
+    const nones = w.rows().slice(3)
+    expect(nones.map((r) => r.id).toSorted()).toEqual(["a", "b"])
+    expect(nones.map((r) => [...timesOf(r)!, "timesFrom" in r])).toEqual([
+      [null, null, undefined, false],
+      [null, null, undefined, false],
+    ])
+    // The helpers went away.
+    rmSync(join(w.home, `${P}/new`), { recursive: true })
+    await w.look()
+    expect(w.rows().filter((r) => r.lastAt === null)).toHaveLength(3)
+    w.store.close()
+  })
+  it("takes no time of a helper whose session has its own, be it earlier or later", async () => {
+    const w = world({
+      ...TWO,
+      [`${HELPERS}/agent-1.jsonl`]: by("h-1", 1, "model-a", -100),
+      [`${HELPERS}/agent-2.jsonl`]: by("h-2", 1, "model-a", 500),
+    })
+    await w.look()
+    expect(timesOf(w.row("one"))).toEqual([ms(1), ms(2), undefined])
+    w.store.close()
+  })
+  it("has the time of a helper of a helper too", async () => {
+    const [a, b, c] = ["a", "b", "c"].map((x) => CODEX.replace(/c$/, x)) as [string, string, string]
+    const untimed = Object.fromEntries(
+      Object.entries(codexOf(a, {}, 1)).map(([f, text]) => [f, text.replaceAll(/"timestamp":"[^"]*",/g, "")]),
+    )
+    const later = { type: "response_item", timestamp: at(300), payload: { type: "function_call" } }
+    const last = codexOf(c, { thread_source: "subagent", parent_thread_id: b }, 300)
+    const w = world({
+      ...{ ...untimed, ...codexOf(b, { thread_source: "subagent", parent_thread_id: a }, 20) },
+      ...Object.fromEntries(Object.entries(last).map(([f, text]) => [f, text + json(later)])),
+    })
+    await w.look()
+    expect(timesOf(w.row(a))).toEqual([ms(0), ms(300), "helpers"])
+    w.store.close()
+  })
+  it("gets these after an update, since all is read once more", async () => {
+    const w = world(ANEW)
+    await w.look()
+    w.store.close()
+    const db = new DatabaseSync(dbPath(w.p, "sessions.db"))
+    // As 0.8.0 leaves it.
+    db.exec("UPDATE file SET reader = 4; UPDATE file SET startedAt = NULL, lastAt = NULL WHERE isHelper = 1")
+    db.close()
+    const store = openSessions(w.p, w.warn).orThrow()
+    expect(store.count().indexed).toBe(0)
+    await w.look({}, { store })
+    expect(timesOf(w.row("new"))).toEqual([ms(30), ms(60), "helpers"])
+    store.close()
   })
 })
 
@@ -746,6 +851,18 @@ describe("the node", () => {
       "index     on, files read: 4 of 4, 2 of helpers, 1 of these with no session here\n",
     )
     expect((await call(w.p, "sessions")).out).toMatch(/1 request +1 helper +the agent spoke last +110 tokens out/)
+    await n.close()
+  })
+  it("shows that a time is that of a helper", async () => {
+    const files = { [`${P}/new.jsonl`]: anew("new", 900), [`${P}/new/subagents/agent-1.jsonl`]: reply("h-1", 100) }
+    const w = await node(files, ON)
+    const n = w.open({ indexMs: 0 })
+    await until(n, () => expect(statusIn(w.p).sessionIndex).toMatchObject({ files: 2, indexed: 2 }))
+    const { out: shown } = await call(w.p, "sessions")
+    expect(shown).toMatch(/0 requests +1 helper +a helper was active last +100 tokens out/)
+    expect(shown).not.toContain("no time")
+    const all = JSON.parse((await call(w.p, "sessions", "--json")).out) as object
+    expect(all).toMatchObject({ sessions: [{ id: "new", lastAt: ms(3), timesFrom: "helpers" }] })
     await n.close()
   })
   it("takes the index away once it is turned off", async () => {

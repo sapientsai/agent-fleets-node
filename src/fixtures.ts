@@ -330,6 +330,29 @@ export const historyRequests: ReadonlyArray<HistoryBytes> = [
     ...{ epoch: EPOCH, samples: [], inventory: null, heal: null, changes: null, counts: null },
     sessions: { epoch: SESSIONS_EPOCH, after: 0, rows: [] },
   },
+  {
+    name: "a session with the times of its helpers",
+    bytes: `{"historyVersion":1,"epoch":"7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27","samples":[],"inventory":null,"heal":null,"changes":null,"counts":null,"sessions":{"epoch":"3b9d1f62-84a7-4c05-b2de-6f10c9a8e743","after":43,"rows":[{"seq":44,"agent":"claude","id":"0f0f0f0f-0000-4000-8000-00000000000e","startedAt":1798000000000,"lastAt":1798000060000,"last":null,"startedBy":null,"asked":0,"replies":5,"helpers":2,"tokens":[{"model":"model-a","input":10,"output":700,"cacheRead":0,"cacheWrite5m":0,"cacheWrite1h":0,"cacheWrite":0}],"timesFrom":"helpers"}]}}`,
+    ...{ epoch: EPOCH, samples: [], inventory: null, heal: null, changes: null, counts: null },
+    sessions: {
+      epoch: SESSIONS_EPOCH,
+      after: 43,
+      rows: [
+        {
+          ...{ seq: 44, agent: "claude", id: "0f0f0f0f-0000-4000-8000-00000000000e" },
+          ...{ startedAt: AT, lastAt: AT + 60_000, last: null, startedBy: null },
+          ...{ asked: 0, replies: 5, helpers: 2 },
+          tokens: [
+            {
+              ...{ model: "model-a", input: 10, output: 700, cacheRead: 0 },
+              ...{ cacheWrite5m: 0, cacheWrite1h: 0, cacheWrite: 0 },
+            },
+          ],
+          timesFrom: "helpers",
+        },
+      ],
+    },
+  },
 ]
 export type HistoryAnswerBytes = { readonly name: string; readonly bytes: string; readonly answer: HistoryAnswer }
 export const historyAnswers: ReadonlyArray<HistoryAnswerBytes> = [
