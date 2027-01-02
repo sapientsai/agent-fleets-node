@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.7.0, 2027-01-01
 
 - Added: with `sessionIndex` on, the node also reads the sessions of `antigravity`, the command line of Antigravity, and `fleet-node sessions` shows them among the others. The folder of a session comes from that program's own list, of which the node reads no title. All of it stays on the machine: the hub is not told how many there are either. `docs/node.md` says what can't be known of them, such as who started one. After the update all sessions are read again.
 - Added: `fleet-node status` says first when `local.json` changed since the node started, since that counts only from the next start. After that it says what the running node does. Before, it could call a thing on that the running node had off.
