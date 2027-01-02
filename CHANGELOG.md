@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.9.0, 2027-01-02
 
 - Fixed: a session with no time of its own now has the first and the last time of its helpers, in `fleet-node sessions` and in the row for the hub. Before, it had none and was not told, so the tokens of its helpers were missing at the hub. Such a row has `"timesFrom": "helpers"`, and what was asked, who did the last thing and who started it are not known in it. A session with its own times is as it was. One with neither still is not told. **After the update all sessions are read once more** where `sessionIndex` is on.
 - Added: `SessionRow` in `fleet-node/contract` may have `timesFrom`, and `fleet-node/fixtures` has a request with it. A hub on 0.8.0 takes the row and drops the key. **Update the hub before the nodes**, or it keeps these rows without the key until they change.
