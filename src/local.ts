@@ -2,6 +2,7 @@
  * `local.json`: what this machine does of its own accord. Its owner writes it, and this program never does. It is apart from
  * `policy.json`, because 0.1.0 refuses that whole file for a key that it doesn't know, and an update can be rolled back to it.
  */
+import { createHash } from "node:crypto"
 import { join, resolve } from "node:path"
 
 import { type Either, Left, Right } from "functype"
@@ -124,14 +125,43 @@ export const localIn = (v: unknown): Either<Error, Local> => {
   })
 }
 /** The sessions are read only among those that are counted. */
-export const isIndexed = (l: Local): boolean => l.sessionIndex && l.inventory && l.agentSessions
+export const isIndexed = (l: Pick<Local, "inventory" | "agentSessions" | "sessionIndex">): boolean =>
+  l.sessionIndex && l.inventory && l.agentSessions
 export const localPath = (places: Places): string => join(places.config, "local.json")
-export const loadLocal = (places: Places): Either<Error, Local> =>
-  readOwnIfThere(localPath(places), false)
-    .flatMap((read) =>
-      read.fold<Either<Error, Local>>(
+/** What of it is on, for `fleet-node status`, which must tell what the running node goes by and not what the file says since. */
+export type Switches = Pick<Local, "inventory" | "agentSetup" | "agentSessions" | "sessionIndex" | "agentRunning"> & {
+  readonly clones: boolean
+}
+export const switchesOf = ({
+  inventory,
+  agentSetup,
+  agentSessions,
+  sessionIndex,
+  agentRunning,
+  repoDirs,
+}: Local): Switches => ({
+  ...{ inventory, agentSetup, agentSessions, sessionIndex, agentRunning, clones: repoDirs.length > 0 },
+})
+/** The file as it is now. The mark is another one for each other text, and has nothing of the text in it. */
+export type LocalRead = { readonly mark: string; readonly local: Either<Error, Local> }
+export const readLocal = (places: Places): LocalRead => {
+  const read = readOwnIfThere(localPath(places), false)
+  const mark = read.fold(
+    () => "not read",
+    (there) =>
+      there.fold(
+        () => "no file",
+        (text) => createHash("sha256").update(text).digest("hex"),
+      ),
+  )
+  const local = read
+    .flatMap((there) =>
+      there.fold<Either<Error, Local>>(
         () => Right(NO_FILE),
         (text) => jsonIn(text).flatMap(localIn),
       ),
     )
     .mapLeft((e) => new Error(`local.json can't be used: ${e.message}`))
+  return { mark, local }
+}
+export const loadLocal = (places: Places): Either<Error, Local> => readLocal(places).local

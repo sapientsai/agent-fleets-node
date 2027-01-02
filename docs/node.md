@@ -125,7 +125,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 
 ## What it does of its own accord: `local.json`
 
-`~/.config/fleet-node/local.json` is for what this machine does without being asked. It is not needed. You write it, and the node never does. It is read when the node starts, and again for `fleet-node status`.
+`~/.config/fleet-node/local.json` is for what this machine does without being asked. It is not needed. You write it, and the node never does.
+
+**A change in it counts from the next start of the node.** The node reads the file when it starts, and not again while it runs. When the file is another one since then, `fleet-node status` says so first. After that it says what the running node does, and what is wrong with the file as it is now.
 
 **Without this file, 0.2.0 does three things by itself that 0.1.0 did not.** It keeps a history of how busy this machine is, on this machine. It tells the hub that history. And it tells the hub the release of the system, and which of a fixed list of tools are here with their versions. It mends nothing until you write a rule.
 
@@ -330,7 +332,7 @@ The node keeps in which projects `claude` and `codex` have sessions, how many, a
 - **Copied lines of `claude` with no version are passed over,** and a session with nothing else has no times.
 - **That a person stopped `codex`** is known by its line `turn_aborted`. This was seen with `codex` 0.179.0, run with a made-up model and stopped by a signal. It was not seen in the session of a person.
 - **For `antigravity`** one file of each session is read, `.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`. None of these folders may be a link.
-  - **The folder** is not in that file. The node takes it from the program's own list, `conversation_summaries.db`, and reads three columns there: the id of the session, the address of its folder, and the id of the session that it helps. The title and the first words are in that list too, and are never read. Nothing is written beside it. So the newest sessions can be missing there for a while. A session has no folder until the list has it, and each look tries again. A list over 64 MB is not read, which is about 8,000 sessions.
+  - **The folder** is not in that file. The node takes it from the program's own list, `conversation_summaries.db`, and reads three columns there: the id of the session, the address of its folder, and the id of the session that it helps. The title and the first words are in that list too, and are never read. Nothing is written beside it. So the newest sessions can be missing there for a while. A session has no folder until the list has it, and each look tries again. A list over 64 MB is not read, which is about 8,000 sessions, and nor is one that is no plain table.
   - **Who started it** is not known (`startedBy` is null): a person and a program look the same in the file. So `asked` counts what a program asked as well.
   - **`stopped`** is a reply that was cut off. That can have been a person or a limit of time. A tool that was cancelled is a `result`, since the agent can go on after it.
   - **A session that ended in an error** can look as if it waits, because the error is not in the file.
@@ -339,7 +341,7 @@ The node keeps in which projects `claude` and `codex` have sessions, how many, a
   - **The sessions of the Antigravity app and of its editor are not read,** and nor are those of Gemini's own command line.
 - **You must own the file,** and it can't be a link. When another file is put in its place just before it is opened, it isn't read.
 - **When:** every 5 minutes, and only what is new. It doesn't run while a job or a command does, or while the version is on trial. When there is more to read, the next look comes a minute later, with the newest first. So the first fill of 2 GB takes about 20 minutes, with a second or two of work in each.
-- **How much:** a look reads at most 128 MB and 10 seconds. A line over 8 MB is passed over. At most 10,000 sessions and 20,000 files of helpers are kept, the newest, and 8 models of each: what more there are stand together under `null`. The tokens of a helper that isn't kept are missing. When `sessions.db` reaches 48 MB, nothing more is written.
+- **How much:** a look reads at most 128 MB and 10 seconds. A line over 8 MB is passed over. At most 10,000 sessions and 20,000 files of helpers are kept, the newest, and 8 models of each: what more there are stand together under `null`. The tokens of a helper that isn't kept are missing. When `sessions.db` reaches 48 MB, nothing more is written. Its log, `sessions.db-wal`, is cut back when it is over 8 MB. When another program holds the database open, so that it can't be, nothing is written until that lets go, and `status` says so.
 - **A line counts once it has ended.** A file that was written anew is read again from its start. So is a copy, once the file that its replies came from is found.
 - **After an update that reads the lines in another way, all is read again.** `sessions.db` is emptied at the start, and fills as at first. So for some minutes `fleet-node sessions` shows only some of them.
 

@@ -280,14 +280,15 @@ describe("the folder of a session of antigravity", () => {
     prepare.mockRestore()
     expect(there()).toEqual(names)
     expect(readFileSync(join(w.home, LIST)).equals(bytes)).toBe(true)
-    expect(asked).toHaveLength(1)
+    // Whether it is a plain table, and then the rows.
+    expect(asked).toHaveLength(2)
     const db = new DatabaseSync(join(w.home, LIST), { readOnly: true })
     const read = new Set<string>()
     db.setAuthorizer((action, table, column) => {
       if (action === constants.SQLITE_READ && table === "conversation_summaries") read.add(String(column))
       return constants.SQLITE_OK
     })
-    db.prepare(asked[0]!)
+    for (const sql of asked) db.prepare(sql)
     db.close()
     expect([...read].toSorted()).toEqual(["conversation_id", "parent_conversation_id", "workspace_uris"])
     w.store.close()
@@ -305,7 +306,7 @@ describe("the folder of a session of antigravity", () => {
       },
     ],
     ["it is no database", "SQLite error 26", (path: string) => writeFileSync(path, SECRET.repeat(999))],
-    ["it has no such table", "SQLite error 1", (path: string) => writeFileSync(path, "")],
+    ["it has no such table", "it has no plain table of sessions", (path: string) => writeFileSync(path, "")],
   ])("is missing when the list can't be used, and comes once it can: %s", async (_, why, spoil) => {
     const w = world({ [fileOf("one")]: ONE })
     const path = join(w.home, LIST)
@@ -321,6 +322,28 @@ describe("the folder of a session of antigravity", () => {
     list(w.home, [["one", ["file:///srv/shop"]]])
     expect(await w.look()).toMatchObject({ why: null })
     expect(w.row("one")?.folder).toBe("/srv/shop")
+    w.store.close()
+  })
+  it.each([
+    ["a view", "CREATE VIEW conversation_summaries AS SELECT * FROM away"],
+    [
+      "made by a module",
+      "CREATE VIRTUAL TABLE conversation_summaries USING fts5(conversation_id, workspace_uris, parent_conversation_id)",
+    ],
+  ])("is not read when the list is no plain table: %s", async (_, sql) => {
+    const w = world({ [fileOf("one")]: ONE })
+    list(w.home, [["one", ["file:///srv/shop"]]])
+    const db = new DatabaseSync(join(w.home, LIST))
+    db.exec(`ALTER TABLE conversation_summaries RENAME TO away; ${sql}`)
+    if (sql.includes("VIRTUAL"))
+      db.exec(
+        "INSERT INTO conversation_summaries SELECT conversation_id, workspace_uris, parent_conversation_id FROM away",
+      )
+    // It would give the folder.
+    expect(db.prepare("SELECT workspace_uris AS u FROM conversation_summaries").get()?.u).toContain("/srv/shop")
+    db.close()
+    expect(await w.look()).toMatchObject({ indexed: 1, why: `${LIST}: it has no plain table of sessions` })
+    expect(w.row("one")?.folder).toBeNull()
     w.store.close()
   })
   it("is not read from another user's list", async () => {

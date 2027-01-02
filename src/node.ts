@@ -41,7 +41,7 @@ import { type History, noHistory, openHistory, WRITE_EVERY_MS } from "./history"
 import { ask, LIMIT_MS } from "./hub"
 import { type Keeper, noInventory, openInventory } from "./inventory"
 import { type Ended, runJob } from "./job"
-import { isIndexed, loadLocal, type Local } from "./local"
+import { isIndexed, type Local, readLocal, type Switches, switchesOf } from "./local"
 import { log } from "./log"
 import { loadOutbox, saveOutbox } from "./outbox"
 import { askForSwitch, loadPointer, type Pointer } from "./pointer"
@@ -156,6 +156,11 @@ export type NodeStatus = Wire<{
     readonly broken: number
     readonly why: string | null
   }
+  /**
+   * The mark of the `local.json` that the node started with, and what of it is on, or null when that was no good. Not there on trial.
+   * 0.6.0 doesn't write it.
+   */
+  readonly settings?: { readonly mark: string; readonly isOn: Switches | null }
 }>
 export const statusPath = (places: Places): string => join(places.state, "status.json")
 
@@ -285,6 +290,7 @@ export const openNode = ({
   const history = Ref(None<History>())
   const inventory = Ref(None<Keeper>())
   const local = Ref(None<Local>())
+  const startedWith = Ref(None<string>())
   const telling = openTelling(limits, (text) => log.warn(text))
   /** Ends a tool that is asked for its version just then. */
   const noMoreTools = new AbortController()
@@ -583,7 +589,8 @@ export const openNode = ({
       ({ trial }) => trial.exists((t) => t.version === PROGRAM_VERSION),
     )
   const startHistory = (): History => {
-    const read = loadLocal(places)
+    const { mark, local: read } = readLocal(places)
+    startedWith.set(Option(mark))
     local.set(read.toOption())
     return read.fold(
       (e) => {
@@ -1026,6 +1033,10 @@ export const openNode = ({
       ...indexNow.get().fold(
         () => ({}),
         ({ isMore: _, why: notAll, ...read }) => ({ sessionIndex: { ...read, why: notAll.orNull() } }),
+      ),
+      ...startedWith.get().fold(
+        () => ({}),
+        (mark) => ({ settings: { mark, isOn: local.get().map(switchesOf).orNull() } }),
       ),
     }
     void replaceOwn(statusPath(places), status, false).tapLeft((e) =>
