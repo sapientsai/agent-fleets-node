@@ -336,7 +336,8 @@ describe("a node that tells its history", () => {
     const dir = tempHome()
     writePolicy(w.p, {
       wait: script(
-        `setTimeout(process.exit, 15000); setInterval(() => require("fs").existsSync("${dir}/go") && process.exit(0), 20)`,
+        `setTimeout(process.exit, 180000); setInterval(() => require("fs").existsSync("${dir}/go") && process.exit(0), 20)`,
+        180,
       ),
     })
     w.hub.orders.push(jobOrder("wait"))

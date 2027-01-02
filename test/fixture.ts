@@ -58,6 +58,8 @@ export const script = (code: string, timeoutSec = 20): JobFile => ({
   cwd: "/",
   timeoutSec,
 })
+/** A job that somebody must end. By itself it is there for longer than a test may take, and so is its time limit. */
+export const HOLDS = script("setTimeout(() => {}, 180_000)", 180)
 export const writePolicy = (p: Places, jobs: Readonly<Record<string, JobFile>> = {}, word = "allow"): void => {
   mkdirSync(p.config, { recursive: true, mode: 0o700 })
   const actions = { "refresh-reading": word, "run-job": word }

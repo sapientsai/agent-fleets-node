@@ -19,6 +19,7 @@ import {
   events,
   type FakeHub,
   fakeHub,
+  HOLDS,
   HOST_NAME,
   jobOrder,
   joined,
@@ -56,7 +57,6 @@ const marker = (more = "") => {
   const runs = (): number => (existsSync(file) ? readFileSync(file, "utf8").length : 0)
   return { file, runs, job: script(`require("fs").appendFileSync(${JSON.stringify(file)}, "x"); ${more}`) }
 }
-const HOLD = "setTimeout(() => {}, 60000)"
 
 describe("a sync", () => {
   it("sends the reading with the credential, and says that all is well", async () => {
@@ -274,7 +274,7 @@ describe("an order", () => {
   })
   it("waits with no line while a job runs, and the syncs and a refresh do not", async () => {
     const m = marker()
-    const { hub, p, node } = await setUp({ long: script(HOLD), tests: m.job })
+    const { hub, p, node } = await setUp({ long: HOLDS, tests: m.job })
     const [long, late] = [jobOrder("long", { issuedAt: Date.now() - 9 }), jobOrder("tests")]
     // The older one goes first, whatever the sequence that they came in.
     hub.orders.push(late, long)
@@ -481,7 +481,7 @@ describe("a node that starts again after a crash", () => {
 
 describe("the loop", () => {
   it("asks again and again, and ends its job when it is stopped", async () => {
-    const { hub, p } = await setUp({ long: script(HOLD) })
+    const { hub, p } = await setUp({ long: HOLDS })
     hub.orders.push(jobOrder("long"))
     const stop = new AbortController()
     const over = runNode({ places: p, read, stop: stop.signal, everyMs: 50 })

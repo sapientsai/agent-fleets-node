@@ -9,7 +9,7 @@ import { vi } from "vitest"
 import { localPath } from "../src/local"
 import { type Limits, openNode } from "../src/node"
 import type { ProcessSource } from "../src/running"
-import { fakeHub, joined, noProcesses, places, put, reading, script, tempHome, writePolicy } from "./fixture"
+import { fakeHub, HOLDS, joined, noProcesses, places, put, reading, tempHome, writePolicy } from "./fixture"
 
 export type Files = Readonly<Record<string, string>>
 export const write = (home: string, files: Files): string => {
@@ -30,7 +30,7 @@ export const node = async (
   const p = joined(places(), hub.url)
   const home = homeWith(files)
   vi.stubEnv("HOME", home)
-  writePolicy(p, { long: script("setTimeout(() => {}, 20_000)") })
+  writePolicy(p, { long: HOLDS })
   const settings = (local: object) => put(localPath(p), JSON.stringify({ localVersion: 1, tools: false, ...local }))
   settings(more)
   const read = (host: string) => Promise.resolve(reading(host))

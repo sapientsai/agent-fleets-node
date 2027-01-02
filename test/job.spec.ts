@@ -77,10 +77,10 @@ describe("a job", () => {
     expect(r.state).toBe("done")
     process.kill(Number(r.tail), "SIGKILL")
   })
-  const deaf = 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 60000)'
+  const deaf = 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 180000)'
   /** Starts another program that won't listen, and writes down its number. */
   const parent = (file: string): string =>
-    `const c = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(deaf)}], { stdio: "ignore" }); require("fs").writeFileSync(${JSON.stringify(file)}, String(c.pid)); setTimeout(() => {}, 60000)`
+    `const c = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(deaf)}], { stdio: "ignore" }); require("fs").writeFileSync(${JSON.stringify(file)}, String(c.pid)); setTimeout(() => {}, 180000)`
   it("ends all that it started when its time is up, also what won't listen", async () => {
     const file = join(tempHome(), "pid")
     const began = performance.now()
@@ -102,7 +102,7 @@ describe("a job", () => {
   }, 15_000)
   it("can be stopped", async () => {
     const file = join(tempHome(), "up")
-    const run = runJob(job(`require("fs").writeFileSync(${JSON.stringify(file)}, ""); setTimeout(() => {}, 60000)`))
+    const run = runJob(job(`require("fs").writeFileSync(${JSON.stringify(file)}, ""); setTimeout(() => {}, 180000)`))
     await until(() => existsSync(file))
     run.stop("enough")
     run.stop("again")

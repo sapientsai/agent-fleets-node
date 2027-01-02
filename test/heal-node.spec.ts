@@ -19,6 +19,7 @@ import {
   auditOf,
   call,
   fakeHub,
+  HOLDS,
   jobOrder,
   joined,
   places,
@@ -46,7 +47,8 @@ const world = async (heal: unknown = [rule], launcher = None<number>()) => {
   const jobs = {
     "web-up": script(`${node} fs.appendFileSync(at("ran"), "check "); process.exit(fs.existsSync(at("good")) ? 0 : 3)`),
     "web-restart": script(
-      `${node} fs.appendFileSync(at("ran"), "fix "); if (fs.existsSync(at("mends"))) fs.writeFileSync(at("good"), ""); if (fs.existsSync(at("slow"))) setTimeout(() => {}, 15000)`,
+      `${node} fs.appendFileSync(at("ran"), "fix "); if (fs.existsSync(at("mends"))) fs.writeFileSync(at("good"), ""); if (fs.existsSync(at("slow"))) setTimeout(() => {}, 180000)`,
+      180,
     ),
   }
   // A rule needs no word that lets a hub run jobs.
@@ -178,7 +180,7 @@ describe("a node with a rule", () => {
   })
   it("starts no check while an order's job runs", async () => {
     const w = await world()
-    writePolicy(w.p, { ...w.jobs, long: script("setTimeout(() => {}, 15000)") })
+    writePolicy(w.p, { ...w.jobs, long: HOLDS })
     w.hub.orders.push(jobOrder("long"))
     const n = w.open()
     await n.sync()

@@ -114,9 +114,9 @@ describe("the tools", () => {
     expect(existsSync(join(dir, "next"))).toBe(false)
   })
   it("end at once with the node", async () => {
-    const dir = machine({ node: `echo x >"$HOME/begun"; /bin/sleep 30` })
+    const dir = machine({ node: `echo x >"$HOME/begun"; /bin/sleep 180` })
     const stop = new AbortController()
-    const taken = takeInventory(1, true, () => !stop.signal.aborted, stop.signal, { limitMs: 20_000 })
+    const taken = takeInventory(1, true, () => !stop.signal.aborted, stop.signal, { limitMs: 180_000 })
     await vi.waitFor(() => expect(existsSync(join(dir, "begun"))).toBe(true))
     stop.abort()
     expect((await taken).isNone()).toBe(true)

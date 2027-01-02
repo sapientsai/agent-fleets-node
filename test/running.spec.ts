@@ -239,7 +239,9 @@ describe("a look at the processes of Linux", () => {
     const late = await lookIn(proc, { limits: { ...RUNNING_LIMITS, ms: 50 } })
     expect([late.why.orNull(), late.isWhole]).toEqual(["it took over 0.05 seconds", false])
     const stop = new AbortController()
-    const stopped = lookAtRunning(NOW, () => true, stop.signal, { platform: "linux", proc })
+    // Or its own time would end it, and not the stop.
+    const limits = { ...RUNNING_LIMITS, ms: 180_000 }
+    const stopped = lookAtRunning(NOW, () => true, stop.signal, { platform: "linux", proc, limits })
     stop.abort()
     expect((await stopped.look).isNone()).toBe(true)
     held.resolve()
@@ -371,7 +373,7 @@ describe("a look at the processes of macOS", () => {
     const much = await macLook(psWith(`${said}\n`.repeat(100)), { limits: { ...RUNNING_LIMITS, psBytes: 1000 } })
     expect([much.found, much.isWhole]).toEqual([[], false])
     expect(much.why.orNull()).toMatch(/: it said over [\d.]+ MB$/)
-    const slow = await macLook(psWith(said, "exec /bin/sleep 20"), { limits: { ...RUNNING_LIMITS, psMs: 200 } })
+    const slow = await macLook(psWith(said, "exec /bin/sleep 180"), { limits: { ...RUNNING_LIMITS, psMs: 200 } })
     expect([slow.found, slow.isWhole]).toEqual([[], false])
     expect(slow.why.orNull()).toMatch(/it took over 0\.2 seconds$/)
   })
@@ -381,17 +383,19 @@ describe("a look at the processes of macOS", () => {
     })
     expect([own.found.length, own.isWhole]).toEqual([1, true])
     const { look, over } = lookAtRunning(NOW, () => true, never, {
-      ...{ platform: "darwin", ps: psWith("", "trap '' TERM\nexec /bin/sleep 20") },
+      ...{ platform: "darwin", ps: psWith("", "trap '' TERM\nexec /bin/sleep 180") },
       limits: { ...RUNNING_LIMITS, psMs: 200 },
     })
     expect((await look).orThrow().isWhole).toBe(false)
-    // It would be there for 20 seconds, which is longer than a test may take.
+    // It would be there for 180 seconds, which is longer than a test may take.
     await over
   })
   it("ends `ps` when the node stops", async () => {
     const stop = new AbortController()
     const { look, over } = lookAtRunning(NOW, () => true, stop.signal, {
-      ...{ platform: "darwin", ps: psWith("", "exec /bin/sleep 20") },
+      ...{ platform: "darwin", ps: psWith("", "exec /bin/sleep 180") },
+      // Or its own time would end it, and not the stop.
+      limits: { ...RUNNING_LIMITS, psMs: 180_000 },
     })
     stop.abort()
     expect((await look).isNone()).toBe(true)
