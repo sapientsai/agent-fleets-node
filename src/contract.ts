@@ -260,6 +260,12 @@ export type SessionRow = Wire<{
   readonly tokens: ReadonlyArray<SessionTokens>
   /** Only there when the machine's owner gave the project a name to be told. */
   readonly project?: string
+  /**
+   * Only there when the session's own file has no time. Then `startedAt` and `lastAt` are of the first and the last thing that its
+   * helpers did, and the session itself can have gone on after that. An `asked` of 0 and a null in `last` and `startedBy` mean that it
+   * is not known.
+   */
+  readonly timesFrom?: "helpers"
 }>
 /** How one rule by which the machine mends itself is doing. It never says what the rule runs. */
 export type HealState = Wire<{
@@ -542,11 +548,13 @@ const sessionKeys: Keys = {
   ...{ startedBy: orNull(byWhom), asked: whole, replies: orNull(whole), helpers: whole },
   tokens: listOf(MOST_SESSION_MODELS, "models", open(tokenKeys)),
 }
-/** Left out when the project has no name that may be told. */
-const namedKeys: Keys = { project: plainName }
+/** The project is left out when it has no name that may be told, and the other when the times are the session's own. */
+const sometimesKeys: Keys = { project: plainName, timesFrom: checkIf((v) => v === "helpers", '"helpers"') }
 const sessionShape: Check = (v, at) => [
   ...open(sessionKeys)(v, at),
-  ...(isObject(v) && Object.hasOwn(v, "project") ? plainName(v.project, "project") : []),
+  ...(isObject(v)
+    ? Object.entries(sometimesKeys).flatMap(([key, check]) => (Object.hasOwn(v, key) ? check(v[key], key) : []))
+    : []),
 ]
 const sessionsKeys: Keys = { epoch: id, after: whole, rows: upTo(MOST_SESSION_ROWS, "rows") }
 const sessionsKeptKeys: Keys = { epoch: id, upTo: whole }
@@ -680,7 +688,7 @@ export const sessionsIn = (v: unknown): Either<Error, SessionsTold> =>
   checked<SessionsTold>((s) => open(sessionsKeys)(s, "sessions"))(v).map(known(sessionsKeys))
 export const sessionRowIn = (v: unknown): Either<Error, SessionRow> =>
   checked<SessionRow>(sessionShape)(v)
-    .map(known({ ...sessionKeys, ...namedKeys }))
+    .map(known({ ...sessionKeys, ...sometimesKeys }))
     .map((row) => ({ ...row, tokens: row.tokens.map(known(tokenKeys)) }))
 export const joinRequestIn = checked<JoinRequest>(joinRequestShape, undefined, ["joinVersion", JOIN_VERSION])
 export const joinAnswerIn = checked<JoinAnswer>(joinAnswerShape)

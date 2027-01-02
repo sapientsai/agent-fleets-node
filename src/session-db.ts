@@ -57,6 +57,8 @@ export type Session = Wire<
     readonly clone: string | null
     /** How many helpers with a file of their own it had. Their tokens are among its own. */
     readonly helpers: number
+    /** There when no line of its own has a time. Then it began with the first of its helpers, and was active last with the last. */
+    readonly timesFrom?: "helpers"
   } & SessionFacts
 >
 export type IndexCount = {
@@ -104,7 +106,7 @@ export type Sessions = {
 
 const DB_VERSION = 2
 /** Raise it when a line is read in another way. Then each file is read again from its start. */
-const READER = 4
+const READER = 5
 export const FULL = "sessions.db is full"
 /** Well under the 64 MB at which a file is thrown away. */
 export const MOST_DB_BYTES = 48 * 1024 * 1024
@@ -219,10 +221,10 @@ const nameOf = ({ key, agent, helps, reading }: Row): Session["id"] =>
         () => null,
       )
     : reading.facts.id
-/** Of a helper only its tokens and replies count, and only for its session. */
+/** Of a helper its tokens and replies count, and only for its session. Its times do when that has none. */
 const keptOf = (facts: SessionFacts, isHelper: boolean): SessionFacts => {
-  const { id, replies, tokens, tooLong, broken } = facts
-  return isHelper ? { ...NO_READING.facts, id, replies, tokens, tooLong, broken } : facts
+  const { id, startedAt, lastAt, replies, tokens, tooLong, broken } = facts
+  return isHelper ? { ...NO_READING.facts, id, startedAt, lastAt, replies, tokens, tooLong, broken } : facts
 }
 /** What is in use. What was taken out is free for the next. */
 const bytesIn = (db: DatabaseSync): number =>
@@ -237,8 +239,13 @@ const isLogShort = (db: DatabaseSync, most: number): boolean => {
 /** The last active first. Throws what SQLite throws. */
 const listed = (db: DatabaseSync, most: number): ReadonlyArray<Session> => {
   const helpers = db.prepare(`SELECT h.tokens, h.replied FROM file s, ${HELPERS} AND s.num = ? ORDER BY h.num`)
+  // A session's file can be written anew with no time that is true. The files of its helpers can still have theirs.
+  const ofHelpers = (what: string): string => `CASE WHEN lastAt IS NULL THEN (SELECT ${what} FROM ${HELPERS}) END`
   return db
-    .prepare(`SELECT num, ${FACTS} FROM file WHERE isHelper = 0 ORDER BY lastAt DESC NULLS LAST, key LIMIT ?`)
+    .prepare(
+      `SELECT num, ${FACTS}, ${ofHelpers("min(h.startedAt)")} AS firstHelp, ${ofHelpers("max(h.lastAt)")} AS lastHelp
+       FROM file s WHERE isHelper = 0 ORDER BY coalesce(lastAt, lastHelp) DESC NULLS LAST, key LIMIT ?`,
+    )
     .all(most)
     .map((c) => {
       const own = factsIn(c)
@@ -247,8 +254,10 @@ const listed = (db: DatabaseSync, most: number): ReadonlyArray<Session> => {
       const replies = of
         .map((h) => numIn(h.replied))
         .reduce((sum, n) => (sum === null || n === null ? null : sum + n), own.replies)
+      const [startedAt, lastAt] = [numIn(c.firstHelp), numIn(c.lastHelp)]
+      const times = lastAt === null ? {} : { startedAt, lastAt, timesFrom: "helpers" as const }
       return {
-        ...{ agent: String(c.agent), clone: textIn(c.clone), helpers: of.length, ...own },
+        ...{ agent: String(c.agent), clone: textIn(c.clone), helpers: of.length, ...own, ...times },
         replies,
         tokens: of.length === 0 ? own.tokens : together([own.tokens, ...of.map((h) => tokensIn(h.tokens))]),
       }

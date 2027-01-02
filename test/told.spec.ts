@@ -72,6 +72,14 @@ describe("a row for the hub", () => {
     })
     expect(sessionRowIn({ seq: 1, ...row }).orThrow()).toEqual({ seq: 1, ...row })
   })
+  it("says when its times are those of its helpers, and has no key for it otherwise", () => {
+    const [row] = rowsOf([session({ asked: 0, last: null, startedBy: null, timesFrom: "helpers" })])
+    expect(row).toEqual({
+      ...{ agent: "claude", id: "one", startedAt: 1, lastAt: 2, last: null, startedBy: null },
+      ...{ asked: 0, replies: 4, helpers: 1, tokens: [TOKENS], timesFrom: "helpers" },
+    })
+    expect(rowsOf([session()])[0]).not.toHaveProperty("timesFrom")
+  })
   it("has the name of the nearest folder above that the owner listed, and no key for it otherwise", () => {
     const web: Project = { name: "web", path: "/srv/shop/web" }
     expect(nameFor("/srv/shop", SHOP)).toBe("shop")
@@ -225,6 +233,22 @@ describe("the numbers of the rows", () => {
     ])
     expect(store.after(2, 9)).toMatchObject([{ id: "two", helpers: 1, replies: 1, tokens: [{ output: 10 }] }])
     expect(store.after(0, 1)).toMatchObject([{ seq: 2 }])
+    store.close()
+  })
+  it("are for a session with no time too, once a helper of it has one, and the others stay out", async () => {
+    const w = indexOf({ ...FILES, [fileOf("lost")]: typed("lost", 0, { timestamp: "no time" }) })
+    const store = w.open()
+    await w.look(store)
+    expect(store.number([]).orThrow()).toEqual({ noTime: 2, sameId: 0, odd: 0 })
+    write(w.home, { [`${P}/old/subagents/agent-1.jsonl`]: reply("old", 5) + reply("old", 9) })
+    await w.look(store)
+    expect(store.number([]).orThrow()).toEqual({ noTime: 1, sameId: 0, odd: 0 })
+    const [row, ...more] = store.after(2, 9)
+    expect(more).toEqual([])
+    expect(row).toMatchObject({ seq: 3, id: "old", startedAt: Date.parse(at(5)), lastAt: Date.parse(at(9)) })
+    expect(row).toMatchObject({ helpers: 1, replies: 2, tokens: [{ output: 20 }], timesFrom: "helpers" })
+    expect(store.number([]).isRight()).toBe(true)
+    expect(store.last()).toBe(3)
     store.close()
   })
   it("have no number of replies when a helper's are not known, and not the sum of the others", async () => {

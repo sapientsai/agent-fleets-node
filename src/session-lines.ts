@@ -276,7 +276,7 @@ const spentIn = (r: Reading, message: Fields, limits: LineLimits): Reading => {
 }
 const claudeLine = (r: Reading, line: Fields, limits: LineLimits): Reading => {
   const { type, entrypoint } = line
-  // One with no version was copied from another session, with the time of the copy. It was counted there.
+  // One with no version was written anew, with the time of that. It has no tokens, and what was spent before it may be in no file.
   if ((type !== "user" && type !== "assistant") || typeof line.version !== "string") return r
   const message = fieldsIn(line.message)
   const seen = seenIn(r, {

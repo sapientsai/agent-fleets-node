@@ -1,5 +1,11 @@
 # Changelog
 
+## Not released yet
+
+- Fixed: a session with no time of its own now has the first and the last time of its helpers, in `fleet-node sessions` and in the row for the hub. Before, it had none and was not told, so the tokens of its helpers were missing at the hub. Such a row has `"timesFrom": "helpers"`, and what was asked, who did the last thing and who started it are not known in it. A session with its own times is as it was. One with neither still is not told. **After the update all sessions are read once more** where `sessionIndex` is on.
+- Added: `SessionRow` in `fleet-node/contract` may have `timesFrom`, and `fleet-node/fixtures` has a request with it. A hub on 0.8.0 takes the row and drops the key. **Update the hub before the nodes**, or it keeps these rows without the key until they change.
+- Changed: `docs/node.md` said that lines of `claude` with no version were counted in another session. That was wrong: they are of a file that was written anew, and what was spent before that may be in no file.
+
 ## 0.8.0, 2027-01-01
 
 **The node can now tell the hub of each session of an agent program. It is off unless you turn it on** with `"tellSessions": true` in `local.json`, beside `sessionIndex`. Until then the hub is sent the same requests as before. What was told can't be taken back.

@@ -116,7 +116,7 @@ describe("the fixtures", () => {
       return JSON.stringify({ historyVersion: 1, epoch, samples, inventory, heal, changes, counts, sessions }) === bytes
     })
     expect(names(last)).toEqual(names(historyRequests.slice(10)))
-    expect(last.map((h) => h.sessions?.rows.length)).toEqual([2, 0])
+    expect(last.map((h) => h.sessions?.rows.length)).toEqual([2, 0, 1])
     expect(now.map((h) => h.counts?.rows.length)).toEqual([4, 0, undefined])
   })
   it.each(historyAnswers)("have the bytes of an answer to a history: $name", ({ bytes, answer }) => {
