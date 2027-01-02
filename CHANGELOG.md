@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.6.0, 2027-01-01
 
 **The node can now read the sessions of `claude` and `codex`, for numbers, ids and times. It is off unless you turn it on** with `"sessionIndex": true` in `local.json`. Until then it opens none, as before. **Nothing that is read from one leaves the machine:** the hub is sent the same requests.
 
