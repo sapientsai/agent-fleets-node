@@ -201,7 +201,8 @@ describe("a node that tells how many there are", () => {
     const again = w.open()
     await until(again, () => expect(toldIn(w.hub.histories.slice(before)).length).toBeGreaterThan(0))
     await again.close()
-    const said = JSON.stringify([w.hub.histories, w.hub.seen])
+    // The name of a history is a random one in hex digits, so it can have a part of the hash in it by chance.
+    const said = JSON.stringify([w.hub.histories.map((h) => ({ ...h, epoch: "" })), w.hub.seen])
     for (const no of [MARK, "/srv", "-srv-", "git.example", "CLAUDE.md", "AGENTS.md", "rollout", "a1a1", w.home])
       expect(said).not.toContain(no)
     for (const counts of toldIn(w.hub.histories)) {
