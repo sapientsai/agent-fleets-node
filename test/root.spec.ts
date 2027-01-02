@@ -9,12 +9,12 @@ import { join } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 
 import { None, Option } from "functype"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 
 import { append, claim } from "../src/audit"
 import type { Order } from "../src/contract"
 import { HELPER } from "../src/helper"
-import { type FleetNode, type Limits, openNode } from "../src/node"
+import { type FleetNode, LIMITS, type Limits, openNode } from "../src/node"
 import { loadPolicy } from "../src/policy"
 import { ROOT_TOOLS, type RootTools } from "../src/root"
 import { noteUpdate, updatePath } from "../src/updating"
@@ -26,8 +26,10 @@ import {
   fakeHub,
   fakeRoot,
   high,
+  holding,
   jobOrder,
   joined,
+  PATIENT,
   places,
   program,
   put,
@@ -54,7 +56,7 @@ const syncUntil = async (node: FleetNode, isSo: () => boolean): Promise<void> =>
       await node.sync()
       expect(isSo()).toBe(true)
     },
-    { timeout: 10_000, interval: 30 },
+    { ...PATIENT, interval: 30 },
   )
 /** Alone on a new node, until the hub has its result. */
 const resultOf = async (order: Order, helper?: string, tools: Partial<RootTools> = {}, prepare = (_: string) => {}) => {
@@ -170,17 +172,19 @@ describe("run-command", () => {
 
 describe("run-command-root", () => {
   it("gives its text on stdin, to the byte, and in no argument", async () => {
+    const held = holding()
     // Made here, so that no other program can have it in its arguments.
     const mark = randomUUID()
     const text = `: ${mark} "a  b" 'c' \\\n\té\n\n`
-    const { hub, root, node } = await setUp('cat >"$0.in"; sleep 1; echo said; exit 0')
+    const { hub, root, node } = await setUp(`cat >"$0.in"; ${held.sh}; echo said; exit 0`)
     hub.orders.push(rootCommand(text))
     await node.sync()
     const file = `${root.tools.helper}.in`
-    await vi.waitFor(() => expect(textOf(file)).toBe(text), 5000)
+    await vi.waitFor(() => expect(textOf(file)).toBe(text), PATIENT)
     const listed = spawnSync("ps", ["-A", "-o", "args"], { encoding: "utf8" }).stdout
     expect(listed).toContain(root.tools.helper)
     expect(listed).not.toContain(mark)
+    held.letGo()
     await syncUntil(node, () => hub.results.length === 1)
     expect(hub.results[0]).toMatchObject({ state: "done", exitCode: 0, tail: "said\n" })
     expect(root.ran()).toEqual(["run-root"])
@@ -192,33 +196,32 @@ describe("run-command-root", () => {
     expect(cut.hub.results[0]).toMatchObject({ exitCode: 124, why: "it ran past its 0.8 seconds, and was ended" })
     const own = await resultOf(rootCommand("x"), "exit 124")
     expect(own.result).toMatchObject({ exitCode: 124, why: "it ended with exit code 124" })
-    const deaf = await setUp("sleep 3", { commandMs: 100, graceMs: 100 })
+    const held = holding()
+    const deaf = await setUp(held.sh, { commandMs: 100, graceMs: 100 })
     deaf.hub.orders.push(rootCommand("x"))
     await syncUntil(deaf.node, () => deaf.hub.results.length === 1)
     expect(deaf.hub.results[0]).toMatchObject({ state: "failed", why: "it was not over in time, and may go on" })
+    held.letGo()
   })
   it("is let go when the node stops, since nobody but root can end it", async () => {
-    const { hub, root, p, node } = await setUp('sleep 1; echo ran >"$0.ran"')
+    const held = holding()
+    const { hub, root, p, node } = await setUp(`${held.sh}; echo ran >"$0.ran"`)
     hub.orders.push(rootCommand("x"))
     await node.sync()
-    const began = performance.now()
+    // It goes on for as long as it is held, so this would never end if it waited for it.
     await node.close()
-    expect(performance.now() - began).toBeLessThan(800)
     expect(auditOf(p).at(-1)).toMatchObject({
       result: { state: "failed", why: "the node was stopped, and the command may have gone on" },
     })
-    await vi.waitFor(() => expect(textOf(`${root.tools.helper}.ran`)).toBe("ran\n"), 5000)
+    held.letGo()
+    await vi.waitFor(() => expect(textOf(`${root.tools.helper}.ran`)).toBe("ran\n"), PATIENT)
   })
 })
 
 describe("reboot", () => {
   it("is told to the hub in the same sync, and nothing else starts before the machine goes", async () => {
     const mark = join(tempHome(), "ran")
-    const { hub, root, p, node } = await setUp(
-      undefined,
-      { quietMs: 1500 },
-      { tests: script(`fs.writeFileSync("${mark}", "")`) },
-    )
+    const { hub, root, p, node } = await setUp(undefined, {}, { tests: script(`fs.writeFileSync("${mark}", "")`) })
     hub.orders.push(high("reboot", { issuedAt: Date.now() - 9 }))
     await node.sync()
     expect(hub.results).toMatchObject([{ state: "done", why: null }])
@@ -229,7 +232,10 @@ describe("reboot", () => {
     // Also not one that has only just begun.
     const begun = auditOf(p).flatMap((l) => (l.event === "taken" ? [l.action] : []))
     expect(begun).toEqual(["reboot", "refresh-reading"])
-    // Somebody called it off.
+    // Somebody called it off: five minutes later the machine is still there.
+    const real = performance.now.bind(performance)
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => real() + LIMITS.quietMs)
+    onTestFinished(() => void clock.mockRestore())
     await syncUntil(node, () => hub.results.length === 4)
     expect([existsSync(mark), root.ran()]).toEqual([true, ["reboot", "os-update"]])
   })
@@ -275,20 +281,23 @@ describe("reboot", () => {
   })
   it("waits for a job that runs", async () => {
     const { hub, root, node } = await setUp()
-    hub.orders.push(command("sleep 0.5", { issuedAt: Date.now() - 9 }), high("reboot"))
+    const held = holding()
+    hub.orders.push(command(held.sh, { issuedAt: Date.now() - 9 }), high("reboot"))
     await node.sync()
     await node.sync()
     expect(root.calls()).toBe("")
+    held.letGo()
     await syncUntil(node, () => hub.results.length === 2)
     expect(root.ran()).toEqual(["reboot"])
   })
 })
 
 describe("os-update", () => {
-  const SLOW = 'echo began >"$0.log"; sleep 1.5; echo ended >>"$0.log"; echo said'
+  const slow = ({ sh }: ReturnType<typeof holding>) => `echo began >"$0.log"; ${sh}; echo ended >>"$0.log"; echo said`
   const UNKNOWN = "the node was started again during the update, so how it ended is not known"
   it("goes on past its time limit, and nothing else starts until it is over", async () => {
-    const { hub, root, p, node } = await setUp(SLOW, { updateMs: 300 })
+    const held = holding()
+    const { hub, root, p, node } = await setUp(slow(held), { updateMs: 300 })
     hub.orders.push(high("os-update", { issuedAt: Date.now() - 9 }))
     await syncUntil(node, () => hub.results.length === 1)
     expect(hub.results[0]).toMatchObject({
@@ -296,8 +305,12 @@ describe("os-update", () => {
       why: expect.stringMatching(/^still running after \d+ min/),
     })
     const log = `${root.tools.helper}.log`
-    expect(textOf(log)).toBe("began\n")
+    await vi.waitFor(() => expect(textOf(log)).toBe("began\n"), PATIENT)
     hub.orders.push(command(`cat '${log}'`), refresh())
+    await syncUntil(node, () => hub.results.length === 2)
+    for (const _ of [1, 2]) await node.sync()
+    expect(hub.results).toHaveLength(2)
+    held.letGo()
     await syncUntil(node, () => hub.results.length === 3)
     expect(hub.results[1]).toMatchObject({ state: "done", tail: null })
     expect(hub.results[2]).toMatchObject({ tail: "began\nended\n" })
@@ -307,15 +320,15 @@ describe("os-update", () => {
   it.runIf(process.platform === "linux")(
     "goes on when the node stops, and the next one waits for it and then tells of it (needs /proc)",
     async () => {
-      const { hub, root, p, node, open } = await setUp(SLOW)
+      const held = holding()
+      const { hub, root, p, node, open } = await setUp(slow(held))
       const order = high("os-update", { issuedAt: Date.now() - 9 })
       hub.orders.push(order)
       await node.sync()
       const log = `${root.tools.helper}.log`
-      await vi.waitFor(() => expect(textOf(log)).toBe("began\n"), 5000)
-      const began = performance.now()
+      await vi.waitFor(() => expect(textOf(log)).toBe("began\n"), PATIENT)
+      // It goes on for as long as it is held, so this would never end if it waited for it.
       await node.close()
-      expect(performance.now() - began).toBeLessThan(500)
       // As a process that is gone would leave it.
       put(join(p.state, "claims", order.id), "4194999")
       const next = open()
@@ -323,6 +336,7 @@ describe("os-update", () => {
       await next.sync()
       await next.sync()
       expect(hub.results).toEqual([])
+      held.letGo()
       await syncUntil(next, () => hub.results.length === 2)
       expect(hub.results).toMatchObject([{ id: order.id, state: "failed", why: UNKNOWN }, { tail: "began\nended\n" }])
       expect(root.ran()).toEqual(["os-update"])

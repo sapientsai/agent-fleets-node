@@ -4,16 +4,16 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 
 import { GRACE_MS, runJob } from "../src/job"
-import { NODE, tempHome } from "./fixture"
+import { NODE, PATIENT, tempHome } from "./fixture"
 
 const job = (code: string, timeoutSec = 20) => ({ program: NODE, args: ["-e", code], cwd: "/", timeoutSec })
 /** A zombie is still listed, and does nothing. */
 const isAlive = (pid: number): boolean =>
   /^[^Z\s]/.test(spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout)
-const until = async (yes: () => boolean): Promise<void> => vi.waitFor(() => expect(yes()).toBe(true), 5000)
+const until = async (yes: () => boolean): Promise<void> => vi.waitFor(() => expect(yes()).toBe(true), PATIENT)
 
 describe("a job", () => {
   it("is done when it ends with 0, and gives the end of both its outputs", async () => {
@@ -67,33 +67,44 @@ describe("a job", () => {
     expect(r.tail).not.toContain("\ufffd")
   })
   it("does not wait for what it left behind with its output open", async () => {
-    const began = performance.now()
+    // That is there for longer than this test may take.
     const r = await runJob(
       job(
-        'const c = require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 6000)"], { stdio: "inherit" }); c.unref(); console.log(c.pid)',
+        'const c = require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 180000)"], { stdio: "inherit" }); c.unref(); console.log(c.pid)',
       ),
     ).ended
-    expect(performance.now() - began).toBeLessThan(5000)
-    expect(r.state).toBe("done")
     process.kill(Number(r.tail), "SIGKILL")
+    expect(r.state).toBe("done")
   })
-  const deaf = 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 180000)'
-  /** Starts another program that won't listen, and writes down its number. */
-  const parent = (file: string): string =>
-    `const c = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(deaf)}], { stdio: "ignore" }); require("fs").writeFileSync(${JSON.stringify(file)}, String(c.pid)); setTimeout(() => {}, 180000)`
+  /** Starts another program that won't listen, and that writes down its number once it doesn't. */
+  const parent = (file: string): string => {
+    const deaf = `process.on("SIGTERM", () => {}); require("fs").writeFileSync(${JSON.stringify(file)}, String(process.pid)); setTimeout(() => {}, 180000)`
+    return `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(deaf)}], { stdio: "ignore" }); setTimeout(() => {}, 180000)`
+  }
+  const isThere = (file: string) => existsSync(file) && readFileSync(file, "utf8") !== ""
   it("ends all that it started when its time is up, also what won't listen", async () => {
     const file = join(tempHome(), "pid")
+    // Its time is up when this test says so, and that is once all of it has started.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    onTestFinished(() => void vi.useRealTimers())
+    const run = runJob(job(parent(file), 1))
+    while (!isThere(file)) await wait(20)
+    vi.advanceTimersByTime(999)
+    // Not yet: the limit still waits.
+    expect(vi.getTimerCount()).toBe(1)
     const began = performance.now()
-    const r = await runJob(job(parent(file), 1)).ended
+    vi.advanceTimersByTime(1)
+    const r = await run.ended
+    vi.useRealTimers()
     expect(r).toMatchObject({ state: "failed", why: "it ran past its 1 seconds, and was ended", exitCode: null })
-    expect(performance.now() - began).toBeGreaterThan(1000 + GRACE_MS - 200)
+    expect(performance.now() - began).toBeGreaterThan(GRACE_MS - 200)
     const pid = Number(readFileSync(file, "utf8"))
     await until(() => !isAlive(pid))
   })
   it("ends all that it started when it is stopped", async () => {
     const file = join(tempHome(), "pid")
     const run = runJob(job(parent(file)))
-    await until(() => existsSync(file) && readFileSync(file, "utf8") !== "")
+    await until(() => isThere(file))
     const pid = Number(readFileSync(file, "utf8"))
     expect(isAlive(pid)).toBe(true)
     run.stop("enough")

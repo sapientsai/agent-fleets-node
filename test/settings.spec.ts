@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest"
 import { localPath } from "../src/local"
 import { type NodeStatus, statusPath } from "../src/node"
 import { call, put } from "./fixture"
-import { node, someSyncs } from "./home"
+import { node, someSyncs, until } from "./home"
 
 const CHANGED =
   "settings  local.json changed since the node started. It counts once the node is started again, and not before"
@@ -36,9 +36,8 @@ describe("status, when local.json changed since the node started", () => {
     expect(now).toContain("index     off: no session is opened")
     await n.close()
     const again = await started(w)
-    const then = await lines(w)
-    expect(then[0]).toMatch(/^joined/)
-    expect(then).toContain("index     on, files read: 0 of 0")
+    await until(again, async () => expect(await lines(w)).toContain("index     on, files read: 0 of 0"))
+    expect((await lines(w))[0]).toMatch(/^joined/)
     await again.close()
   })
   it("still shows what the running node does when that was turned off", async () => {

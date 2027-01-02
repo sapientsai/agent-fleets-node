@@ -19,10 +19,12 @@ import {
   events,
   type FakeHub,
   fakeHub,
+  holding,
   HOLDS,
   HOST_NAME,
   jobOrder,
   joined,
+  PATIENT,
   places,
   reading,
   refresh,
@@ -30,6 +32,7 @@ import {
   tempHome,
   writePolicy,
 } from "./fixture"
+import { until } from "./home"
 
 const ABOUT = aboutNode(places(), None(), None())
 const read = (host: string) => Promise.resolve(reading(host))
@@ -47,7 +50,7 @@ const syncUntil = async (node: FleetNode, hub: FakeHub, n: number): Promise<void
       await node.sync()
       expect(hub.results.length).toBeGreaterThanOrEqual(n)
     },
-    { timeout: 10_000, interval: 30 },
+    { ...PATIENT, interval: 30 },
   )
 /** Long enough for a job that should not have been started to leave its mark. */
 const aWhile = () => new Promise((go) => setTimeout(go, 600))
@@ -186,11 +189,14 @@ describe("a sync", () => {
 
 describe("an order", () => {
   it("runs its job once, though it is sent on every sync until the result is there", async () => {
-    const m = marker('setTimeout(() => console.log("ok"), 400)')
+    const held = holding()
+    const m = marker(held.js)
     const { hub, p, node } = await setUp({ tests: m.job })
     hub.orders.push(jobOrder("tests"))
+    for (const _ of [1, 2, 3, 4]) await node.sync()
+    expect(hub.results).toEqual([])
+    held.letGo()
     await syncUntil(node, hub, 1)
-    expect(hub.seen.length).toBeGreaterThan(3)
     // The hub lost it, and asks again.
     hub.results.length = 0
     await node.sync()
@@ -307,10 +313,9 @@ describe("an order", () => {
     const { hub, p, node } = await setUp({ tests: m.job })
     const other = openNode({ places: p, read })
     hub.orders.push(jobOrder("tests"), jobOrder("tests"), jobOrder("tests"))
-    for (let i = 0; i < 12; i++) {
-      await Promise.all([node.sync(), other.sync()])
-      await new Promise((go) => setTimeout(go, 100))
-    }
+    const both = { sync: async () => void (await Promise.all([node.sync(), other.sync()])) }
+    await until(both, () => expect(hub.results.length).toBeGreaterThanOrEqual(3))
+    for (const _ of [1, 2, 3]) await both.sync()
     await Promise.all([node.close(), other.close()])
     expect(m.runs()).toBe(3)
   })
@@ -480,12 +485,22 @@ describe("a node that starts again after a crash", () => {
 })
 
 describe("the loop", () => {
+  it("ends at once when it is stopped between two syncs", async () => {
+    const { hub, p } = await setUp()
+    const stop = new AbortController()
+    // The next sync is further away than this test may take.
+    const over = runNode({ places: p, read, stop: stop.signal, everyMs: 180_000 })
+    await vi.waitFor(() => expect(statusOf(p).why).toBeNull(), PATIENT)
+    stop.abort()
+    await over
+    expect(hub.seen).toHaveLength(1)
+  })
   it("asks again and again, and ends its job when it is stopped", async () => {
     const { hub, p } = await setUp({ long: HOLDS })
     hub.orders.push(jobOrder("long"))
     const stop = new AbortController()
     const over = runNode({ places: p, read, stop: stop.signal, everyMs: 50 })
-    await vi.waitFor(() => expect(hub.seen.length).toBeGreaterThan(3), 5000)
+    await vi.waitFor(() => expect(hub.seen.length).toBeGreaterThan(3), PATIENT)
     stop.abort()
     await over
     expect(auditOf(p).at(-1)).toMatchObject({ event: "result", result: { state: "failed" } })

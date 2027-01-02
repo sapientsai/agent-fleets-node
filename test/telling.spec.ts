@@ -6,7 +6,7 @@ import type { Change, Counts, HistoryRequest, Inventory, Sample } from "../src/c
 import type { History } from "../src/history"
 import type { SessionsToTell } from "../src/session-telling"
 import { openTelling, TELLING_LIMITS, type TellingLimits } from "../src/telling"
-import { CREDENTIAL, fakeHub, HOST_NAME } from "./fixture"
+import { CREDENTIAL, fakeHub, HOST_NAME, PATIENT } from "./fixture"
 
 const EPOCH = "7c2e9a40-15d8-4b6f-9e31-c80d4f5a6b27"
 const sample = (seq: number): Sample => ({ seq, at: seq, cpu: 1, ram: null, disk: null, gpu: null, vram: null })
@@ -414,7 +414,7 @@ describe("telling the hub the history", () => {
     const w = await world(3)
     w.hub.onHistory = () => null
     w.t.go(w.config, w.history, NOTHING)
-    await vi.waitFor(() => expect(w.hub.histories).toHaveLength(1))
+    await vi.waitFor(() => expect(w.hub.histories).toHaveLength(1), PATIENT)
     vi.mocked(performance.now).mockReturnValue(1e12)
     w.t.go(w.config, w.history, NOTHING)
     await w.t.close()

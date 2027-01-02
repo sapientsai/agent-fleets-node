@@ -219,7 +219,7 @@ describe("a node that tells how many there are", () => {
     await first.close()
     w.hub.histories.length = 0
     const n = w.open()
-    await someSyncs(n)
+    await until(n, () => expect(toldIn(w.hub.histories).length).toBeGreaterThan(0))
     await someSyncs(n)
     expect(toldIn(w.hub.histories)).toHaveLength(1)
     write(w.home, { [`.claude/commands/${MARK}-2.md`]: "" })
@@ -231,10 +231,10 @@ describe("a node that tells how many there are", () => {
     const w = await full({ counts: false })
     const n = w.open()
     await until(n, () => expect(kindsIn(w.p).size).toBe(SETUP.length + 5))
+    await until(n, () => expect(w.hub.histories.some((r) => r.changes !== null)).toBe(true))
     await someSyncs(n)
     await n.close()
     expect(toldIn(w.hub.histories)).toEqual([])
-    expect(w.hub.histories.some((r) => r.changes !== null)).toBe(true)
     expect((await call(w.p, "status")).out).toMatch(
       /^counts {4}how many there are of each is not told to the hub: local\.json turns it off$/m,
     )
@@ -248,15 +248,16 @@ describe("a node that tells how many there are", () => {
     w.settings({ repoDirs: [], agentSetup: false, agentRunning: false })
     // Before the first look, so the clones are still in the file.
     const second = w.open({ firstLookMs: 60_000 })
+    await until(second, () => expect(toldIn(w.hub.histories).length).toBeGreaterThan(0))
     await someSyncs(second)
     await second.close()
     expect(toldIn(w.hub.histories).map((c) => c.rows.map((r) => r.kind))).toEqual([[SESSIONS, SESSIONS]])
     w.hub.histories.length = 0
     w.settings({ inventory: false })
     const third = w.open()
+    await until(third, () => expect(w.hub.histories.length).toBeGreaterThan(0))
     await someSyncs(third)
     await third.close()
-    expect(w.hub.histories.length).toBeGreaterThan(0)
     expect(toldIn(w.hub.histories)).toEqual([])
   })
   it("says in `status` that they can't be read, and tells the hub the samples and the changes all the same", async () => {
@@ -270,23 +271,23 @@ describe("a node that tells how many there are", () => {
       res.end(JSON.stringify({ reading: "kept", orders: [] }))
     }
     const n = w.open({ firstLookMs: 60_000 })
-    await someSyncs(n)
+    const why = /^counts {4}how many .* is not told to the hub: inventory\.db: /m
+    await until(n, async () => expect((await call(w.p, "status")).out).toMatch(why))
+    await until(n, () => expect(w.hub.histories.some((r) => r.changes !== null)).toBe(true))
     expect(toldIn(w.hub.histories)).toEqual([])
-    expect(w.hub.histories.some((r) => r.changes !== null)).toBe(true)
-    expect((await call(w.p, "status")).out).toMatch(/^counts {4}how many .* is not told to the hub: inventory\.db: /m)
     await n.close()
   })
   it("says in `status` that the hub doesn't take them, and tells it the changes all the same", async () => {
     const w = await full()
     w.hub.takesCounts = false
     const n = w.open()
+    const why = /^counts {4}how many there are of each is not told to the hub: the hub doesn't take the counts$/m
+    await until(n, async () => expect((await call(w.p, "status")).out).toMatch(why))
     await someSyncs(n)
     await n.close()
     expect(toldIn(w.hub.histories)).toHaveLength(1)
     const { out } = await call(w.p, "status")
-    expect(out).toMatch(
-      /^counts {4}how many there are of each is not told to the hub: the hub doesn't take the counts$/m,
-    )
+    expect(out).toMatch(why)
     expect(out).not.toMatch(/^inventory .*Not told/m)
   })
 })

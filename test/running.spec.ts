@@ -15,7 +15,7 @@ import { localIn } from "../src/local"
 import { LIMITS, type NodeStatus, statusPath } from "../src/node"
 import { pointerPath } from "../src/pointer"
 import { byAgent, lookAtRunning, type Running, RUNNING_LIMITS, type RunningLook } from "../src/running"
-import { besidesCounts, call, callWith, jobOrder, places, put, tempHome } from "./fixture"
+import { besidesCounts, call, callWith, jobOrder, PATIENT, places, put, tempHome } from "./fixture"
 import { node, someSyncs, until } from "./home"
 
 const fs = vi.hoisted(() => ({
@@ -91,8 +91,12 @@ const procWith = (processes: Processes, stat = `cpu 1 2 3\nintr ${"0 ".repeat(50
   return proc
 }
 type More = NonNullable<Parameters<typeof lookAtRunning>[3]>
+/** Or a slow machine ends a look that a test wants to see to its end. */
+const ROOMY = { ...RUNNING_LIMITS, ms: 30_000, psMs: 30_000 }
 const lookIn = async (proc: string, more: More = {}): Promise<RunningLook> =>
-  (await lookAtRunning(NOW, () => true, never, { platform: "linux", proc, self: 9999, ...more }).look).orThrow()
+  (
+    await lookAtRunning(NOW, () => true, never, { platform: "linux", proc, self: 9999, limits: ROOMY, ...more }).look
+  ).orThrow()
 const agentsOf = ({ found }: RunningLook) =>
   Object.fromEntries(found.map((r) => [r.pid, r.agent] as const).toSorted(([a], [b]) => a - b))
 const plain = ({ agent, pid, startedAt, folder }: Running) => [agent, pid, startedAt.orNull(), folder.orNull()]
@@ -220,7 +224,7 @@ describe("a look at the processes of Linux", () => {
   })
   it("stops at each limit and says which, and says when there is nothing to look in", async () => {
     const some = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [10 + i, { comm: "claude" }]))
-    const limits = { ...RUNNING_LIMITS, processes: 39 }
+    const limits = { ...ROOMY, processes: 39 }
     const over = await lookIn(procWith(some), { limits })
     expect([over.found.length, over.why.orNull(), over.isWhole]).toEqual([39, "there are over 39 processes", false])
     const just = await lookIn(procWith(some), { limits: { ...limits, processes: 40 } })
@@ -236,14 +240,16 @@ describe("a look at the processes of Linux", () => {
     const proc = procWith({ 10: { comm: "claude" }, 11: { cmd: ["codex"] } })
     const held = Promise.withResolvers<void>()
     fs.hold = { end: "11/cmdline", until: held.promise }
-    const late = await lookIn(proc, { limits: { ...RUNNING_LIMITS, ms: 50 } })
+    const atIt = () => fs.opened.filter((path) => path.endsWith("11/cmdline")).length
+    const late = await lookIn(proc, { limits: { ...ROOMY, ms: 50 } })
     expect([late.why.orNull(), late.isWhole]).toEqual(["it took over 0.05 seconds", false])
     const stop = new AbortController()
     // Or its own time would end it, and not the stop.
     const limits = { ...RUNNING_LIMITS, ms: 180_000 }
+    const before = atIt()
     const stopped = lookAtRunning(NOW, () => true, stop.signal, { platform: "linux", proc, limits })
     // It must be at the held file by then, or there is nothing to stop.
-    await vi.waitFor(() => expect(fs.opened.filter((path) => path.endsWith("11/cmdline"))).toHaveLength(2))
+    await vi.waitFor(() => expect(atIt()).toBeGreaterThan(before), PATIENT)
     stop.abort()
     expect((await stopped.look).isNone()).toBe(true)
     held.resolve()
@@ -357,7 +363,7 @@ describe("a look at the processes of macOS", () => {
     expect(agentsOf(await macLook(psWith(said.join("\n"))))).toEqual({ 10: "codex", 13: "codex", 14: "claude" })
   })
   it("says why it could not, with nothing of what `ps` said", async () => {
-    const limits = { ...RUNNING_LIMITS, processes: 2 }
+    const limits = { ...ROOMY, processes: 2 }
     const three = [line(10, "claude"), line(11, "x"), line(12, "claude")].join("\n")
     const over = await macLook(psWith(three), { limits })
     expect([over.found.length, over.why.orNull(), over.isWhole]).toEqual([1, "there are over 2 processes", false])
@@ -372,21 +378,21 @@ describe("a look at the processes of macOS", () => {
       const look = await macLook(ps)
       expect([look.found, look.why.orNull(), look.isWhole]).toEqual([[], `${ps}: ${why}`, false])
     }
-    const much = await macLook(psWith(`${said}\n`.repeat(100)), { limits: { ...RUNNING_LIMITS, psBytes: 1000 } })
+    const much = await macLook(psWith(`${said}\n`.repeat(100)), { limits: { ...ROOMY, psBytes: 1000 } })
     expect([much.found, much.isWhole]).toEqual([[], false])
     expect(much.why.orNull()).toMatch(/: it said over [\d.]+ MB$/)
-    const slow = await macLook(psWith(said, "exec /bin/sleep 180"), { limits: { ...RUNNING_LIMITS, psMs: 200 } })
+    const slow = await macLook(psWith(said, "exec /bin/sleep 180"), { limits: { ...ROOMY, psMs: 200 } })
     expect([slow.found, slow.isWhole]).toEqual([[], false])
     expect(slow.why.orNull()).toMatch(/it took over 0\.2 seconds$/)
   })
   it("has its own time, and ends a `ps` that never ends by itself, also one that won't", async () => {
     const own = await macLook(psWith(line(10, "claude"), "exec /bin/sleep 0.2"), {
-      limits: { ...RUNNING_LIMITS, ms: 10 },
+      limits: { ...ROOMY, ms: 10 },
     })
     expect([own.found.length, own.isWhole]).toEqual([1, true])
     const { look, over } = lookAtRunning(NOW, () => true, never, {
       ...{ platform: "darwin", ps: psWith("", "trap '' TERM\nexec /bin/sleep 180") },
-      limits: { ...RUNNING_LIMITS, psMs: 200 },
+      limits: { ...ROOMY, psMs: 200 },
     })
     expect((await look).orThrow().isWhole).toBe(false)
     // It would be there for 180 seconds, which is longer than a test may take.
@@ -411,11 +417,13 @@ describe("the real system", () => {
   it.runIf(process.platform === "darwin")("gives a line of `/bin/ps` that is read as it should be", async () => {
     // Under the name of an agent, or its line would not be kept. What `ps` calls it is the first part of its line.
     const { spawn } = await import("node:child_process")
-    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 180_000)"], {
       argv0: "/x y/claude",
       stdio: "ignore",
     })
-    const { found, isWhole } = (await lookAtRunning(Date.now(), () => true, never, { self: -1 }).look).orThrow()
+    const { found, isWhole } = (
+      await lookAtRunning(Date.now(), () => true, never, { self: -1, limits: ROOMY }).look
+    ).orThrow()
     child.kill("SIGKILL")
     const own = found.filter((r) => r.pid === child.pid)
     expect([isWhole, own.length, own[0]?.agent]).toEqual([true, 1, "claude"])
@@ -423,12 +431,14 @@ describe("the real system", () => {
   })
   it.runIf(process.platform === "linux")("gives a `/proc` that is read as it should be", async () => {
     const { spawn } = await import("node:child_process")
-    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 180_000)"], {
       argv0: "/x y/claude",
       stdio: "ignore",
       cwd: "/",
     })
-    const { found, isWhole } = (await lookAtRunning(Date.now(), () => true, never, { self: -1 }).look).orThrow()
+    const { found, isWhole } = (
+      await lookAtRunning(Date.now(), () => true, never, { self: -1, limits: ROOMY }).look
+    ).orThrow()
     child.kill("SIGKILL")
     const own = found.filter((r) => r.pid === child.pid)
     expect([isWhole, own.length, own[0]?.agent, own[0]?.folder.orNull()]).toEqual([true, 1, "claude", "/"])

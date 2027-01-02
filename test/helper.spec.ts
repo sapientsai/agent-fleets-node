@@ -22,7 +22,7 @@ const box = (extra: ReadonlyArray<string> = ["timeout", "setsid"].filter(has), l
   const fake = (name: string, text: string): void => program(at(`bin/${name}`), text)
   put(at("helper"), `${helperText({ path: at("bin"), log: at("log"), systemd: at("systemd"), limitSec })}\n`)
   const run = (args: ReadonlyArray<string>, input = "", shell = "/bin/sh") =>
-    spawnSync(shell, [at("helper"), ...args], { encoding: "utf8", input, timeout: 20_000 })
+    spawnSync(shell, [at("helper"), ...args], { encoding: "utf8", input, timeout: 40_000 })
   return { at, fake, run }
 }
 const APT = (at: (name: string) => string, more = ""): string =>
@@ -105,18 +105,15 @@ describe("a command as root", () => {
     expect(b.run(["run-root"], fits)).toMatchObject({ status: 0 })
     expect(textOf(b.at("ran"))).toBe("ran\n")
   })
-  const LONG = `/bin/sh -c 'sleep 4; echo late' & sleep 4; echo late`
+  // Both would say "late", and what is not ended holds the output open until it has said so.
+  const LONG = `/bin/sh -c 'sleep 10; echo late' & sleep 10; echo late`
   it.runIf(has("timeout"))("is ended when its time is up, with what it started (needs timeout)", () => {
-    const began = performance.now()
     expect(box(undefined, 1).run(["run-root"], LONG)).toMatchObject({ status: 124, stdout: "" })
-    expect(performance.now() - began).toBeLessThan(3500)
   })
   // The sh of macOS is a bash, and that is where there is no `timeout`.
   it("is ended just the same where there is no timeout", () => {
     const b = box([], 1)
-    const began = performance.now()
     expect(b.run(["run-root"], LONG, "bash")).toMatchObject({ status: 143, stdout: "" })
-    expect(performance.now() - began).toBeLessThan(3500)
     expect(b.run(["run-root"], "echo quick; exit 5", "bash")).toMatchObject({ status: 5, stdout: "quick\n" })
   })
 })

@@ -7,7 +7,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { History } from "../src/history"
 import type { Keeper } from "../src/inventory"
 import { type NodeStatus, openNode, statusPath } from "../src/node"
-import { fakeHub, HOLDS, jobOrder, joined, noProcesses, places, reading, refresh, writePolicy } from "./fixture"
+import {
+  fakeHub,
+  HOLDS,
+  jobOrder,
+  joined,
+  noProcesses,
+  PATIENT,
+  places,
+  reading,
+  refresh,
+  writePolicy,
+} from "./fixture"
 
 const bad = vi.hoisted(() => ({ calls: new Set<string>(), asked: [] as Array<string> }))
 vi.mock("../src/history", async (load) => {
@@ -110,8 +121,8 @@ describe("a history or an inventory that throws", () => {
       // Before any job, because it looks at the tools only while none runs.
       await node.sync()
       // The looks come one after the other, and nobody says how long each takes.
-      if (OF_LOOKS.includes(name)) await vi.waitFor(() => expect(bad.asked).toContain(name), 4000)
-      if (OF_INVENTORY.includes(name)) await vi.waitFor(() => expect(hub.histories.length).toBeGreaterThan(0), 4000)
+      if (OF_LOOKS.includes(name)) await vi.waitFor(() => expect(bad.asked).toContain(name), PATIENT)
+      if (OF_INVENTORY.includes(name)) await vi.waitFor(() => expect(hub.histories.length).toBeGreaterThan(0), PATIENT)
       const [first, long] = [refresh(), jobOrder("long")]
       hub.orders.push(first, long)
       await node.sync()
