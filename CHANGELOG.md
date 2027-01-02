@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.8.0, 2027-01-01
 
 **The node can now tell the hub of each session of an agent program. It is off unless you turn it on** with `"tellSessions": true` in `local.json`, beside `sessionIndex`. Until then the hub is sent the same requests as before. What was told can't be taken back.
 
