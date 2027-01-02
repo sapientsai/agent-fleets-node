@@ -9,12 +9,13 @@ import { constants, type Stats } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
 import { basename, dirname } from "node:path"
 
-import { type Either, Left, None, Option, Ref, Right, Set, Try } from "functype"
+import { type Either, Left, Map, None, Option, Ref, Right, Set, Try } from "functype"
 
+import { ANTIGRAVITY, type Origin, type Origins, originsOf } from "./antigravity"
 import { isAbsent } from "./clone"
 import { because } from "./files"
 import { inTurn, type Looking, ownUid, watch } from "./look"
-import { type IndexCount, NO_COUNT, type Place, type Row, type Sessions } from "./session-db"
+import { type IndexCount, type Known, NO_COUNT, type Place, type Row, type Sessions } from "./session-db"
 import { afterLine, afterTooLong, idIn, type LineLimits, MOST_MODELS, NO_READING, type Reading } from "./session-lines"
 import { lookAtSessions, SESSION_AGENTS, SESSION_LIMITS, type SessionFile, type SessionLimits } from "./sessions"
 
@@ -58,8 +59,18 @@ const NEW_PLACE: Pick<Place, "readTo" | "isInLine"> = { readTo: 0, isInLine: fal
 
 const keyOf = (path: string): string => createHash("sha256").update(path).digest("hex").slice(0, 32)
 const nodeOf = (s: Stats): string => `${s.dev}:${s.ino}`
-const isSame = (p: Place & Pick<Row, "again">, s: Stats): boolean =>
+const isSame = (p: Known, s: Stats): boolean =>
   p.again === "no" && p.isDone && p.node === nodeOf(s) && p.size === s.size && p.changedAt === s.mtimeMs
+/** Whether the program's list says something that the row doesn't have yet. A row of a helper has all that is kept of one. */
+const isNews = (p: Known, { folder, parent }: Origin): boolean =>
+  !p.isHelper && (parent.isSome() || folder.exists((f) => p.folder.orNull() !== f))
+/** What that list says of a session, put beside what its lines do. */
+const withOrigin = (reading: Reading, { folder, parent }: Origin): Reading => ({
+  ...reading,
+  facts: { ...reading.facts, folder: folder.orNull() ?? reading.facts.folder },
+  isHelper: reading.isHelper || parent.isSome(),
+  helps: parent.orNull() ?? reading.helps,
+})
 /** The id is in the name of the file as well: all of it for `claude`, and the end of it for `codex`. */
 const idFromName = (path: string): Option<string> => {
   const name = basename(path, ".jsonl")
@@ -165,6 +176,8 @@ export const lookIntoSessions = ({
   const isOff = Ref(false)
   const lines: Omit<LineLimits, "counts"> = { models: limits.models, latest: at + DAY_MS }
   const block = Math.min(limits.block, limits.line)
+  const origins = Ref<Origins>(Map<string, Origin>([]))
+  const originOf = (id?: string): Option<Origin> => Option(id).flatMap((i) => origins.get().get(i))
   const mayRead = (): boolean => goesOn() && !isOff.get() && left.get() > 0
   const kept = <T>(done: Either<Error, T>): Option<T> =>
     done
@@ -178,8 +191,9 @@ export const lookIntoSessions = ({
    * From where the last read ended, when it is the same file and only grew. Else from the start: one that was written anew is dropped
    * first, and one that is read again since some of its replies count elsewhere now is not, as it still has the same ones.
    */
-  const beginAt = async (file: FileHandle, s: Stats, key: string): Promise<Option<Cursor & Begun>> => {
-    const fresh: Cursor = { ...NEW_PLACE, reading: NO_READING, begun: [], begunBytes: 0 }
+  const beginAt = async (file: FileHandle, s: Stats, key: string, id?: string): Promise<Option<Cursor & Begun>> => {
+    const reading: Reading = { ...NO_READING, facts: { ...NO_READING.facts, id: id ?? null } }
+    const fresh: Cursor = { ...NEW_PLACE, reading, begun: [], begunBytes: 0 }
     const known = kept(store.row(key)).getOrElse(() => None())
     const row = known.filter(({ place }) => place.node === nodeOf(s) && place.readTo <= s.size).orUndefined()
     if (row === undefined || (await markAt(file, row.place.readTo)) !== row.place.mark) {
@@ -188,19 +202,22 @@ export const lookIntoSessions = ({
       const bornAt = s.birthtimeMs > 0 ? s.birthtimeMs : s.mtimeMs
       return Option({ ...fresh, bornAt, again: "no" as const }).filter(() => !isOff.get())
     }
-    const { bornAt, again, place, reading } = row
+    const { bornAt, again, place } = row
     return Option(
       again === "due"
         ? { ...fresh, bornAt, again: "begun" as const }
-        : { ...fresh, readTo: place.readTo, isInLine: place.isInLine, reading, bornAt, again },
+        : { ...fresh, readTo: place.readTo, isInLine: place.isInLine, reading: row.reading, bornAt, again },
     )
   }
-  const readOn = async (file: FileHandle, { agent, path, stats, helps }: SessionFile): Promise<Either<Error, void>> => {
+  const readOn = async (
+    file: FileHandle,
+    { agent, path, stats, helps, id }: SessionFile,
+  ): Promise<Either<Error, void>> => {
     const s = await file.stat()
     // Somebody can have put another one there since it was looked at.
     if (!s.isFile() || s.uid !== uid || nodeOf(s) !== nodeOf(stats)) return Left(new Error("it is another file now"))
     const key = keyOf(path)
-    const begun = (await beginAt(file, s, key)).orUndefined()
+    const begun = (await beginAt(file, s, key, id)).orUndefined()
     if (begun === undefined) return Right(undefined)
     const { bornAt, again } = begun
     const counts = kept(store.begin({ key, agent, bornAt, again })).orUndefined()
@@ -215,7 +232,11 @@ export const lookIntoSessions = ({
       // It reads on past its share to the end of the first line, or one that is longer than that would never be read.
       if (!goesOn() || (left.get() <= 0 && cursor.get().readTo > from)) break
     }
-    const { readTo, isInLine, reading } = cursor.get()
+    const { readTo, isInLine, reading: read } = cursor.get()
+    const reading = originOf(id).fold(
+      () => read,
+      (origin) => withOrigin(read, origin),
+    )
     const isDone = seenTo.get() >= s.size
     if (!isDone) isMore.set(true)
     const row = { key, agent, bornAt, again: isDone ? "no" : again, helps: Option(helps).map(keyOf) } as const
@@ -251,7 +272,7 @@ export const lookIntoSessions = ({
     const add = (file: SessionFile): void => chain.set(Option({ file, next: chain.get() }))
     const counted = lookAtSessions(at, home, goesOn, stop, {
       ...{ uid, limits: limits.files },
-      ...{ saw: add, sawHelper: add },
+      ...{ saw: add, sawHelper: add, sawOther: add },
     })
     const look = (await counted.look).orUndefined()
     if (look === undefined) return
@@ -270,6 +291,12 @@ export const lookIntoSessions = ({
         .map((f) => keyOf(f.path)),
     )
     const wanted = all.filter((f) => isWanted.has(keyOf(f.path)))
+    const ids = wanted.filter((f) => f.agent === ANTIGRAVITY).flatMap((f) => Option(f.id).toArray())
+    if (ids.length > 0)
+      (await originsOf(home, ids, uid)).fold(
+        (e) => say(e.message),
+        (read) => void origins.set(read),
+      )
     const places = kept(store.places()).orUndefined()
     if (places === undefined) return
     const isThere = Set(all.map((f) => keyOf(f.path)))
@@ -279,7 +306,12 @@ export const lookIntoSessions = ({
     if (gone.size > 0) kept(store.drop(gone.map(([key]) => key).toArray()))
     const now = gone.size > 0 ? kept(store.places()).getOrElse(() => places) : places
     await inTurn(
-      wanted.filter((f) => !now.get(keyOf(f.path)).exists((p) => isSame(p, f.stats))),
+      wanted.filter(
+        (f) =>
+          !now
+            .get(keyOf(f.path))
+            .exists((p) => isSame(p, f.stats) && !originOf(f.id).exists((origin) => isNews(p, origin))),
+      ),
       readFile,
     )
     // A reply that was first read in a copy counts in the older file now. So the copy is read again, and mostly still in this look.

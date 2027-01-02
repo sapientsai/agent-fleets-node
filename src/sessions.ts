@@ -10,15 +10,17 @@ import { join } from "node:path"
 import type { Option } from "functype"
 import { List, Ref, Try } from "functype"
 
+import { ANTIGRAVITY, ANTIGRAVITY_DIR } from "./antigravity"
 import { isAbsent, type LookAt } from "./clone"
 import { because } from "./files"
 import { shown } from "./find"
 import { entriesOf, folderFault, inTurn, type Looking, ownUid, watch } from "./look"
+import { idIn } from "./session-lines"
 
 export type SessionLimits = { readonly folders: number; readonly files: number; readonly ms: number }
 export const SESSION_LIMITS: SessionLimits = { folders: 2000, files: 50_000, ms: 10_000 }
-/** The programs whose sessions it finds. */
-export const SESSION_AGENTS: ReadonlyArray<string> = ["claude", "codex"]
+/** The programs whose sessions it finds. Those of the last one are not counted, and only the index looks for them. */
+export const SESSION_AGENTS: ReadonlyArray<string> = ["claude", "codex", ANTIGRAVITY]
 /** Year, month and day. */
 const MOST_DEPTH = 3
 /** How far down the helpers of a session can be in their folder. */
@@ -43,6 +45,8 @@ export type SessionFile = {
   readonly stats: Stats
   /** Only for a helper that `claude` started: the path of the session that it helps. Such a file is never counted. */
   readonly helps?: string
+  /** Only for `antigravity`, whose files don't say it: the id of the session. */
+  readonly id?: string
 }
 
 export const lookAtSessions = (
@@ -57,6 +61,7 @@ export const lookAtSessions = (
     follow = stat,
     saw = () => undefined,
     sawHelper,
+    sawOther,
   }: {
     readonly limits?: SessionLimits
     readonly uid?: number
@@ -67,6 +72,8 @@ export const lookAtSessions = (
     readonly saw?: (file: SessionFile) => void
     /** Called for each file of a helper. These are looked for only when this is given, and the count is the same. */
     readonly sawHelper?: (file: SessionFile) => void
+    /** Called for each session of `antigravity`. They are looked for only when this is given, and never counted. */
+    readonly sawOther?: (file: SessionFile) => void
   } = {},
 ): Looking<SessionLook> => {
   const { goesOn: isOn, say, why, isLate, until } = watch(limits.ms, mayGoOn, stop)
@@ -200,19 +207,38 @@ export const lookAtSessions = (
     )
   const ofCodex = (dir: string): Promise<void> =>
     inTop(dir, () => count("codex/sessions", dir, (file) => /^rollout-.*\.jsonl$/s.test(file), MOST_DEPTH))
-  const run = async (agent: string, look: () => Promise<void>): Promise<void> => {
+  /** Each has a folder of its name, and its one file is always in the same place there. None of these folders may be a link. */
+  const ofAntigravity = async (use: (file: SessionFile) => void): Promise<void> => {
+    const top = join(home, ANTIGRAVITY_DIR)
+    const dir = join(top, "brain")
+    if (!(await isMine(top)) || !(await isMine(dir))) return
+    await each(dir, async (entry) => {
+      const id = idIn(entry.name).orUndefined()
+      const session = join(dir, entry.name)
+      const inner = join(session, ".system_generated")
+      const logs = join(inner, "logs")
+      if (id === undefined || !entry.isDirectory()) return true
+      if (!(await isMine(session)) || !(await isMine(inner)) || !(await isMine(logs))) return true
+      const path = join(logs, "transcript.jsonl")
+      return add(path, (stats) => use({ agent: ANTIGRAVITY, path, stats, id }))
+    })
+  }
+  const run = async (agent: string, name: string, look: () => Promise<void>): Promise<void> => {
     if (!goesOn()) return
     isWhole.set(true)
-    const dir = join(home, `.${agent}`)
-    await (await folderFault(dir, uid, follow)).foldAsync(look, (text) => Promise.resolve(fail(`.${agent}: ${text}`)))
+    await (
+      await folderFault(join(home, name), uid, follow)
+    ).foldAsync(look, (text) => Promise.resolve(fail(`${name}: ${text}`)))
     if (isWhole.get() && goesOn()) whole.set(whole.get().add(agent))
   }
   const looks = [
-    { agent: "claude", look: () => ofClaude(join(home, ".claude", "projects")) },
-    { agent: "codex", look: () => ofCodex(join(home, ".codex", "sessions")) },
+    { agent: "claude", name: ".claude", look: () => ofClaude(join(home, ".claude", "projects")) },
+    { agent: "codex", name: ".codex", look: () => ofCodex(join(home, ".codex", "sessions")) },
+    // The last, so that no limit that it reaches takes anything from the others.
+    ...(sawOther === undefined ? [] : [{ agent: ANTIGRAVITY, name: ".gemini", look: () => ofAntigravity(sawOther) }]),
   ]
   return until(
-    inTurn(looks, ({ agent, look }) => run(agent, look)),
+    inTurn(looks, ({ agent, name, look }) => run(agent, name, look)),
     () => ({ at, found: found.get().toArray(), why: why(), whole: whole.get().toArray() }),
   )
 }

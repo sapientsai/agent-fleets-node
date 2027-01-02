@@ -43,6 +43,8 @@ export type Row = {
   readonly place: Place
   readonly reading: Reading
 }
+/** What is asked of every file before any is read. */
+export type Known = Place & Pick<Row, "again"> & { readonly isHelper: boolean; readonly folder: Option<string> }
 /** What is told of a session on this machine. */
 export type Session = Wire<
   {
@@ -65,7 +67,7 @@ export type IndexCount = {
   readonly broken: number
 }
 export type Sessions = {
-  readonly places: () => Either<Error, Map<string, Place & Pick<Row, "again">>>
+  readonly places: () => Either<Error, Map<string, Known>>
   readonly row: (key: string) => Either<Error, Option<Row>>
   /**
    * Begins to read a file. What it gives says of a reply whether it counts there: not when an older file has it, and not twice. Throws
@@ -86,11 +88,11 @@ export type Sessions = {
 
 const DB_VERSION = 2
 /** Raise it when a line is read in another way. Then each file is read again from its start. */
-const READER = 2
+const READER = 3
 /** Well under the 64 MB at which a file is thrown away. */
 export const MOST_DB_BYTES = 48 * 1024 * 1024
 /**
- * `name` is what a helper calls its session by: the key for `claude`, and the id for `codex`. A reply is the first 6 bytes of a hash.
+ * `name` is what a helper calls its session by: the key for `claude`, and the id for the others. A reply is the first 6 bytes of a hash.
  * Of 600,000, the odds that any two are the same by chance are under 1 in 1,000.
  */
 const NEW = `
@@ -199,9 +201,12 @@ const sessionsOf =
       Try(() =>
         Map(
           db
-            .prepare(`SELECT key, again, ${PLACE} FROM file`)
+            .prepare(`SELECT key, again, isHelper, folder, ${PLACE} FROM file`)
             .all()
-            .map((c) => [String(c.key), { ...placeIn(c), again: String(c.again) as Again }] as const),
+            .map((c) => {
+              const known = { isHelper: c.isHelper !== 0, folder: Option(textIn(c.folder)) }
+              return [String(c.key), { ...placeIn(c), again: String(c.again) as Again, ...known }] as const
+            }),
         ),
       ).toEither(whyOf),
     row: (key) =>

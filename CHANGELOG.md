@@ -1,5 +1,9 @@
 # Changelog
 
+## Not released yet
+
+- Added: with `sessionIndex` on, the node also reads the sessions of `antigravity`, the command line of Antigravity, and `fleet-node sessions` shows them among the others. The folder of a session comes from that program's own list, of which the node reads no title. All of it stays on the machine: the hub is not told how many there are either. `docs/node.md` says what can't be known of them, such as who started one. After the update all sessions are read again.
+
 ## 0.6.0, 2027-01-01
 
 **The node can now read the sessions of `claude` and `codex`, for numbers, ids and times. It is off unless you turn it on** with `"sessionIndex": true` in `local.json`. Until then it opens none, as before. **Nothing that is read from one leaves the machine:** the hub is sent the same requests.

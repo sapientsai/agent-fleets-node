@@ -4,7 +4,6 @@
  */
 import { existsSync, lstatSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path"
-import type * as sqliteModule from "node:sqlite"
 import type { DatabaseSync } from "node:sqlite"
 import { pathToFileURL } from "node:url"
 
@@ -13,7 +12,6 @@ import { type Either, Left, Option, Right, Try } from "functype"
 import { because, createOnce, isAnothers, makeOwnDir, OTHERS_WRITE, passes, type Places } from "./files"
 import { oneFolderFault } from "./folders"
 
-type Sqlite = typeof sqliteModule
 export type DbFile<T> = {
   readonly name: "history.db" | "inventory.db" | "sessions.db"
   /** SQLite's `user_version`, which `make` sets. */
@@ -140,11 +138,21 @@ export const dropDb = (places: Places, name: DbFile<unknown>["name"]): Either<Er
     Try(() => filesOf(dbPath(places, name)).forEach((f) => rmSync(f, { force: true }))).toEither(because),
   )
 
+/** Opens it to read only, and closes it again. `read` may throw what SQLite throws. */
+export const readUrl = <T>(url: URL, read: (db: DatabaseSync) => T): Either<Error, T> =>
+  Option(process.getBuiltinModule("node:sqlite"))
+    .toEither(new Error(NO_SQLITE))
+    .flatMap((s) => Try(() => new s.DatabaseSync(url, { readOnly: true, timeout: WAIT_MS })).toEither(whyOf))
+    .flatMap((db) => {
+      const found = Try(() => read(db)).toEither(whyOf)
+      void Try(() => db.close())
+      return found
+    })
 /** Without its log nobody has it open, and then only `immutable` keeps SQLite from making two files beside it. */
-const readerOf = (sqlite: Sqlite, path: string): DatabaseSync => {
+const urlOf = (path: string): URL => {
   const url = pathToFileURL(path)
   if (!existsSync(`${path}-wal`)) url.searchParams.set("immutable", "1")
-  return new sqlite.DatabaseSync(url, { readOnly: true, timeout: WAIT_MS })
+  return url
 }
 /** Writes nothing, and can be done while the node runs. `read` may throw what SQLite throws. */
 export const readDb = <T>(
@@ -160,15 +168,8 @@ export const readDb = <T>(
   }
   return passes(oneFolderFault(places.data)).flatMap(() =>
     passes(fileFault(path).map(({ why }) => why))
-      .flatMap(() => Option(process.getBuiltinModule("node:sqlite")).toEither(new Error(NO_SQLITE)))
-      .flatMap((sqlite) => Try(() => readerOf(sqlite, path)).toEither(whyOf))
-      .flatMap((db) => {
-        const found = Try(() => readIn(db))
-          .toEither(whyOf)
-          .flatMap((r) => r)
-        void Try(() => db.close())
-        return found
-      })
+      .flatMap(() => readUrl(urlOf(path), readIn))
+      .flatMap((r) => r)
       .mapLeft((e) => new Error(`${name} can't be read: ${e.message}`)),
   )
 }
