@@ -21,6 +21,7 @@ fleet-node status   # what it may do, and how its last request went
 fleet-node inventory         # what this machine has, since when and where. It asks no hub
 fleet-node running           # which agent programs run now, since when and in which folders
 fleet-node sessions          # what was read of their sessions, in numbers. Off until you turn it on
+fleet-node sessions --told   # just what the hub is told of them, once you turn that on too
 fleet-node install           # put it in a place of its own, with a launcher
 fleet-node units --systemd   # or --launchd: print a file that keeps it running
 ```

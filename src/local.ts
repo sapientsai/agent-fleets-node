@@ -5,11 +5,14 @@
 import { createHash } from "node:crypto"
 import { join, resolve } from "node:path"
 
-import { type Either, Left, Right } from "functype"
+import { type Either, Left, Option, Right } from "functype"
 
+import { JOB } from "./contract"
 import { jsonIn, type Places, readOwnIfThere } from "./files"
 import { isFullPath, isShownPath } from "./find"
 
+/** A project whose name may be told to the hub: the name that the owner wrote, for all that is in this folder. */
+export type Project = { readonly name: string; readonly path: string }
 export type Local = {
   readonly history: boolean
   readonly tools: boolean
@@ -20,6 +23,11 @@ export type Local = {
   readonly agentSessions: boolean
   /** Whether they are also read, for numbers and ids that stay on this machine. It needs `inventory` and `agentSessions` too. */
   readonly sessionIndex: boolean
+  /** Whether the hub is told what was read, a row for each session. It needs `sessionIndex`. */
+  readonly tellSessions: boolean
+  /** Those that the hub may be told by name, and what is wrong with the others. */
+  readonly projects: ReadonlyArray<Project>
+  readonly projectFaults: ReadonlyArray<string>
   /** Whether it is noted which of them run now. */
   readonly agentRunning: boolean
   /** Whether the hub is told how many of these there are. Never which. */
@@ -45,6 +53,9 @@ const NO_FILE: Local = {
   agentSetup: true,
   agentSessions: true,
   sessionIndex: false,
+  tellSessions: false,
+  projects: [],
+  projectFaults: [],
   agentRunning: true,
   counts: COUNTS_UNLESS_SAID,
   toolDirs: [],
@@ -62,6 +73,8 @@ const KEYS = [
   "agentSetup",
   "agentSessions",
   "sessionIndex",
+  "tellSessions",
+  "projects",
   "agentRunning",
   "counts",
   "toolDirs",
@@ -69,6 +82,7 @@ const KEYS = [
   "heal",
 ]
 const MOST_DIRS = 8
+const MOST_PROJECTS = 32
 const PLAIN = /^[A-Za-z][A-Za-z0-9-]{0,62}$/
 
 type Dirs = { readonly good: ReadonlyArray<string>; readonly faults: ReadonlyArray<string> }
@@ -90,6 +104,32 @@ const repoDirsIn = (v: unknown): Pick<Local, "repoDirs" | "repoDirFaults"> => {
   // Written in one way, so that what is in it can be told by its path.
   return { repoDirs: good.map((d) => resolve(d)), repoDirFaults: faults }
 }
+/** What is wrong with one, if anything. What is in it is not told. */
+const projectFault = (v: unknown): Option<string> => {
+  if (typeof v !== "object" || v === null || !("name" in v) || !("path" in v))
+    return Option("it needs a name and a path")
+  if (typeof v.name !== "string" || !JOB.test(v.name))
+    return Option("its name must be 1 to 63 small letters, digits and dashes")
+  return Option(isShownPath(v.path) ? undefined : "its path is not a full path")
+}
+const projectsIn = (v: unknown): Pick<Local, "projects" | "projectFaults"> => {
+  if (!Array.isArray(v) || v.length > MOST_PROJECTS)
+    return { projects: [], projectFaults: [`projects: it is not a list of at most ${MOST_PROJECTS} projects`] }
+  const given: ReadonlyArray<unknown> = v
+  return given.reduce<Pick<Local, "projects" | "projectFaults">>(
+    ({ projects, projectFaults }, one, i) => {
+      const bad = (why: string) => ({ projects, projectFaults: projectFaults.concat(`projects[${i}]: ${why}`) })
+      return projectFault(one).fold(() => {
+        const { name, path } = one as Project
+        const project = { name, path: resolve(path) }
+        return projects.some((p) => p.path === project.path)
+          ? bad("another one has the same path")
+          : { projects: projects.concat(project), projectFaults }
+      }, bad)
+    },
+    { projects: [], projectFaults: [] },
+  )
+}
 export const localIn = (v: unknown): Either<Error, Local> => {
   if (typeof v !== "object" || v === null || !("localVersion" in v) || v.localVersion !== 1)
     return Left(new Error("it is not a version 1 file"))
@@ -100,6 +140,8 @@ export const localIn = (v: unknown): Either<Error, Local> => {
     agentSetup = true,
     agentSessions = true,
     sessionIndex = false,
+    tellSessions = false,
+    projects = [],
     agentRunning = true,
     counts = COUNTS_UNLESS_SAID,
     toolDirs = [],
@@ -111,6 +153,7 @@ export const localIn = (v: unknown): Either<Error, Local> => {
   if (typeof agentSetup !== "boolean") return Left(new Error("agentSetup must be true or false"))
   if (typeof agentSessions !== "boolean") return Left(new Error("agentSessions must be true or false"))
   if (typeof sessionIndex !== "boolean") return Left(new Error("sessionIndex must be true or false"))
+  if (typeof tellSessions !== "boolean") return Left(new Error("tellSessions must be true or false"))
   if (typeof agentRunning !== "boolean") return Left(new Error("agentRunning must be true or false"))
   if (typeof counts !== "boolean") return Left(new Error("counts must be true or false"))
   if (!Array.isArray(heal)) return Left(new Error("heal must be a list"))
@@ -119,7 +162,9 @@ export const localIn = (v: unknown): Either<Error, Local> => {
     // One that is no plain name could move a cursor, so it is not told.
     .map((k) => (PLAIN.test(k) ? k : "one that is no plain name"))
   return Right({
-    ...{ history, tools, inventory, agentSetup, agentSessions, sessionIndex, agentRunning, counts, heal, unknown },
+    ...{ history, tools, inventory, agentSetup, agentSessions, sessionIndex, tellSessions, agentRunning },
+    ...{ counts, heal, unknown },
+    ...projectsIn(projects),
     ...toolDirsIn(toolDirs),
     ...repoDirsIn(repoDirs),
   })
@@ -127,9 +172,16 @@ export const localIn = (v: unknown): Either<Error, Local> => {
 /** The sessions are read only among those that are counted. */
 export const isIndexed = (l: Pick<Local, "inventory" | "agentSessions" | "sessionIndex">): boolean =>
   l.sessionIndex && l.inventory && l.agentSessions
+/** And the hub is told only what is read. */
+export const tellsSessions = (
+  l: Pick<Local, "inventory" | "agentSessions" | "sessionIndex" | "tellSessions">,
+): boolean => l.tellSessions && isIndexed(l)
 export const localPath = (places: Places): string => join(places.config, "local.json")
 /** What of it is on, for `fleet-node status`, which must tell what the running node goes by and not what the file says since. */
-export type Switches = Pick<Local, "inventory" | "agentSetup" | "agentSessions" | "sessionIndex" | "agentRunning"> & {
+export type Switches = Pick<
+  Local,
+  "inventory" | "agentSetup" | "agentSessions" | "sessionIndex" | "tellSessions" | "agentRunning"
+> & {
   readonly clones: boolean
 }
 export const switchesOf = ({
@@ -137,10 +189,11 @@ export const switchesOf = ({
   agentSetup,
   agentSessions,
   sessionIndex,
+  tellSessions,
   agentRunning,
   repoDirs,
 }: Local): Switches => ({
-  ...{ inventory, agentSetup, agentSessions, sessionIndex, agentRunning, clones: repoDirs.length > 0 },
+  ...{ inventory, agentSetup, agentSessions, sessionIndex, tellSessions, agentRunning, clones: repoDirs.length > 0 },
 })
 /** The file as it is now. The mark is another one for each other text, and has nothing of the text in it. */
 export type LocalRead = { readonly mark: string; readonly local: Either<Error, Local> }

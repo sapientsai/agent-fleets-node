@@ -1,5 +1,16 @@
 # Changelog
 
+## Not released yet
+
+**The node can now tell the hub of each session of an agent program. It is off unless you turn it on** with `"tellSessions": true` in `local.json`, beside `sessionIndex`. Until then the hub is sent the same requests as before. What was told can't be taken back.
+
+- Added: with `tellSessions` on, `POST v1/history` has one more key, `sessions`, in requests of their own. It has a row for each session that is new or changed: the agent program, the id, when it began and last did something, who did the last thing, who started it, how many requests, replies and helpers, and the tokens of each model. No folder, branch, title, price or word of anybody. `docs/node.md` shows all that is sent.
+- Added: `projects` in `local.json` gives folders a name of your own. Only sessions in those folders are told with a name of a project, and it is the one that you wrote.
+- Added: `fleet-node sessions --told` prints just the rows that the hub would get, also before you turn it on. `fleet-node status` says whether they are told, how many the hub has, how many wait, and which were left out.
+- Added: the row of a session has `replies`, how many replies the agent gave. **So after the update all sessions are read once more** where `sessionIndex` is on.
+- Added: a hub that takes the sessions answers with `"sessions": { "epoch", "upTo" }`. One that doesn't know them passes over the key. The node then tells it all the rest, and asks again in an hour.
+- Added: `fleet-node/contract` has `sessionsIn`, `sessionRowIn`, `SessionsTold`, `SessionRow`, `SessionTokens`, `MOST_SESSION_ROWS` and `MOST_SESSION_BYTES`, and `fleet-node/fixtures` has requests and an answer with the key. Those without it are still good. In `HistoryBytes` each request now has `sessions` too, null where there are none.
+
 ## 0.7.0, 2027-01-01
 
 - Added: with `sessionIndex` on, the node also reads the sessions of `antigravity`, the command line of Antigravity, and `fleet-node sessions` shows them among the others. The folder of a session comes from that program's own list, of which the node reads no title. All of it stays on the machine: the hub is not told how many there are either. `docs/node.md` says what can't be known of them, such as who started one. After the update all sessions are read again.

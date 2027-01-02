@@ -29,13 +29,13 @@ import { HELPER_HINTS, helperText, sudoersHints, sudoersText } from "./helper"
 import { ask } from "./hub"
 import { install, launcherPath } from "./install"
 import { HEALTHY, LAUNCHER_ENV, nodePath, SETTLED } from "./launcher"
-import { isIndexed, loadLocal, readLocal, type Switches, switchesOf } from "./local"
+import { isIndexed, loadLocal, type Local, readLocal, type Switches, switchesOf, tellsSessions } from "./local"
 import { log } from "./log"
 import { type NodeStatus, runNode, statusPath } from "./node"
 import { loadOutbox } from "./outbox"
 import { firstPolicy, loadPolicy, policyPath } from "./policy"
 import { type AgentRunning, byAgent, lookAtRunning, type ProcessSource, type RunningLook } from "./running"
-import { type Listed, readSessions, type Session } from "./session-db"
+import { type Listed, readSessions, readTellable, type Session } from "./session-db"
 import type { Who } from "./session-lines"
 import { unitHints, type UnitKind, unitText } from "./units"
 
@@ -50,6 +50,7 @@ fleet-node inventory [--json]                      what this machine has, since 
 fleet-node running [--json]                        which agent programs run now. It asks no hub and looks for itself
 fleet-node sessions [--json] [--limit <number>]    what was read of the sessions of agent programs, the last active first.
                                                    It asks no hub, and is there only with sessionIndex in local.json
+                    --told                         just what the hub is told of them with tellSessions on, as JSON
 fleet-node install [--set-current]                 put this version and its launcher in ~/.local/lib/fleet-node
 fleet-node units --systemd | --launchd             print a file that keeps it running, and say where to save it
                  [--node <path>]                   with this Node in it, by its full path
@@ -214,6 +215,23 @@ const indexLine = (on: Option<Switches>, { sessionIndex }: Partial<NodeStatus>):
     (w) => `${read}. Not all is read: ${w}`,
   )
 }
+const toldLine = (on: Option<Switches>, { sessionsTold }: Partial<NodeStatus>): string => {
+  if (!on.exists((l) => l.tellSessions)) return "off: the hub is told of no session by itself"
+  if (!on.exists(tellsSessions)) return "off: it needs sessionIndex, inventory and agentSessions"
+  if (sessionsTold === undefined) return "on, and none is told yet"
+  const { kept, waiting, projects, noTime, sameId, odd, notTold } = sessionsTold
+  const left = [
+    ...(noTime > 0 ? [`${noTime} with no time of their own`] : []),
+    ...(sameId > 0 ? [`${sameId} whose id another one has`] : []),
+    ...(odd > 0 ? [`${odd} with something that can't be told`] : []),
+  ]
+  const has = kept === null ? "the hub has not said yet how many it has" : `the hub has ${kept}`
+  const all = `on, ${has}, waiting: ${waiting}, projects named: ${projects}${left.length > 0 ? `, left out: ${left.join(" and ")}` : ""}`
+  return Option(notTold).fold(
+    () => all,
+    (why) => `${all}. Not told to the hub: ${why}`,
+  )
+}
 type Looked = Wire<{ readonly here: number; readonly why: string | null }>
 /** Nothing when nobody looks and none are here. */
 const lookedLine = (what: string, looked: Option<Looked>, isOn: boolean): Option<string> =>
@@ -273,7 +291,7 @@ const status = (places: Places, out: Out): number => {
   local.fold(
     (e) =>
       out(`local     nothing is done of its own accord${isChanged ? " once it is started again" : ""}: ${e.message}`),
-    ({ unknown, toolDirs, toolDirFaults, repoDirs, repoDirFaults }) => {
+    ({ unknown, toolDirs, toolDirFaults, repoDirs, repoDirFaults, projectFaults }) => {
       if (unknown.length > 0) out(`ignored   ${unknown.join(", ")} in local.json (this version doesn't know it)`)
       const badIn = (dirs: ReadonlyArray<string>, faultOf: (dir: string) => Option<string>): ReadonlyArray<string> =>
         dirs.flatMap((dir) =>
@@ -287,6 +305,7 @@ const status = (places: Places, out: Out): number => {
       repoDirFaults
         .concat(badIn(repoDirs, repoDirFault))
         .forEach((why) => out(`ignored   in repoDirs of local.json: ${why}`))
+      projectFaults.forEach((why) => out(`ignored   in projects of local.json: ${why}`))
     },
   )
   said.fold(
@@ -317,6 +336,7 @@ const status = (places: Places, out: Out): number => {
         isOn((l) => l.agentSessions),
       ).forEach((line) => out(`sessions  ${line}`))
       out(`index     ${indexLine(on, s)}`)
+      out(`told      ${toldLine(on, s)}`)
       lookedLine(
         "agent programs that ran at the last look",
         Option(s.inventory?.agentRunning),
@@ -528,22 +548,37 @@ const sessionsText = ({ all, sessions: some }: Listed, isJson: boolean): string 
   const table = tableOf(some.map(sessionRow))
   return all > some.length ? `${table}\n${some.length} of ${all}. --limit <number> shows more` : table
 }
-/** From this machine's own file. It opens no session, and writes nothing. */
-const sessions = (places: Places, isJson: boolean, limit: number, out: Out): number => {
-  const local = loadLocal(places)
-  if (local.toOption().exists((l) => !isIndexed(l)))
-    return fails(
-      1,
-      "no session is opened here: it needs sessionIndex in local.json, with inventory and agentSessions on",
-    )
-  return readSessions(places, limit).fold(
+const shownSessions = (places: Places, isJson: boolean, limit: number, out: Out): number =>
+  readSessions(places, limit).fold(
     (e) => fails(1, e.message),
     (listed) => {
       out(sessionsText(listed, isJson))
       return 0
     },
   )
-}
+/** By the projects that are in `local.json` now, so that the owner sees what a start would bring. */
+const toldSessions = (places: Places, { projects, tellSessions }: Local, out: Out): number =>
+  readTellable(places, projects).fold(
+    (e) => fails(1, e.message),
+    (told) => {
+      if (!tellSessions) log.info("tellSessions is off in local.json, so the hub is told none of these")
+      out(JSON.stringify({ toldVersion: 1, ...told }, null, 2))
+      return 0
+    },
+  )
+/** From this machine's own file. It opens no session, and writes nothing. */
+const sessions = (places: Places, asked: { isJson: boolean; isTold: boolean; limit: number }, out: Out): number =>
+  loadLocal(places).fold(
+    (e) => fails(1, e.message),
+    (local) => {
+      if (!isIndexed(local))
+        return fails(
+          1,
+          "no session is opened here: it needs sessionIndex in local.json, with inventory and agentSessions on",
+        )
+      return asked.isTold ? toldSessions(places, local, out) : shownSessions(places, asked.isJson, asked.limit, out)
+    },
+  )
 
 const prints = (made: Either<Error, string>, hints: ReadonlyArray<string>, out: Out): number =>
   made.fold(
@@ -613,6 +648,7 @@ export const nodeCommand = async (
         "set-current": { type: "boolean" },
         json: { type: "boolean" },
         changes: { type: "boolean" },
+        told: { type: "boolean" },
         since: { type: "string" },
         kind: { type: "string" },
         limit: { type: "string" },
@@ -636,7 +672,8 @@ export const nodeCommand = async (
     (values["set-current"] === true && command !== "install") ||
     ((values.changes === true || values.kind !== undefined) && command !== "inventory") ||
     (values.json === true && !["inventory", "running", "sessions"].includes(String(command))) ||
-    (values.limit !== undefined && command !== "sessions") ||
+    (values.limit !== undefined && (command !== "sessions" || values.told === true)) ||
+    (values.told === true && command !== "sessions") ||
     (values.since !== undefined && values.changes !== true)
   if (isStray) return fails(2, `that is no command of this program\n${USAGE}`)
   if (command === "join") return joinHub(places, rest, Option(values.host), out)
@@ -650,7 +687,7 @@ export const nodeCommand = async (
   if (command === "sessions") {
     const limit = Option(values.limit).getOrElse(() => String(SHOWN_SESSIONS))
     if (!/^[1-9]\d{0,4}$/.test(limit)) return fails(2, "--limit needs a whole number from 1 to 99999")
-    return sessions(places, values.json === true, Number(limit), out)
+    return sessions(places, { isJson: values.json === true, isTold: values.told === true, limit: Number(limit) }, out)
   }
   if (command === "inventory") {
     const isDays = values.since === undefined || /^[1-9]\d{0,4}$/.test(values.since)

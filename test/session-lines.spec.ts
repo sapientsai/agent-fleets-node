@@ -52,7 +52,7 @@ describe("a line of claude", () => {
     )
     expect(facts).toEqual({
       ...{ id: "s-1", folder: "/srv/shop", branch: "main", startedAt: Date.parse(at(0)), lastAt: Date.parse(at(9)) },
-      ...{ asked: 1, last: "said", startedBy: "person", tooLong: 0, broken: 0 },
+      ...{ asked: 1, last: "said", startedBy: "person", replies: 2, tooLong: 0, broken: 0 },
       // One reply on two lines has its tokens once.
       tokens: [{ model: "model-a", ...NONE, input: 2, output: 20 }],
     })
@@ -175,7 +175,7 @@ describe("a line of codex", () => {
         startedAt: Date.parse(at(0)),
         lastAt: Date.parse(at(8)),
       },
-      ...{ asked: 1, last: "said", startedBy: "person", tooLong: 0, broken: 0 },
+      ...{ asked: 1, last: "said", startedBy: "person", replies: null, tooLong: 0, broken: 0 },
       tokens: [
         { model: "model-a", ...NONE, input: 30, output: 5, cacheRead: 60, cacheWrite: 10 },
         { model: "model-b", ...NONE, input: 30, output: 4, cacheRead: 20 },
@@ -231,7 +231,7 @@ describe("a reply with an id", () => {
     const lines = [agent("m-1", ["text"]), agent("m-2", ["text"]), agent("m-2", ["tool_use"]), agent("m-1", ["text"])]
     const facts = read("claude", lines, { ...LIMITS, counts }).facts
     expect(asks).toEqual(["m-1", "m-2"])
-    expect(facts).toMatchObject({ last: "said", tokens: [{ model: "model-a", input: 1, output: 10 }] })
+    expect(facts).toMatchObject({ last: "said", replies: 1, tokens: [{ model: "model-a", input: 1, output: 10 }] })
   })
   it("is what counts for codex, and not the sums, which a copy begins with", () => {
     const facts = codex(
@@ -242,10 +242,12 @@ describe("a reply with an id", () => {
       { model: "model-a", ...NONE, input: 100, output: 5 },
       { model: "model-b", ...NONE, input: 50, output: 4 },
     ])
+    expect(facts.replies).toBe(2)
   })
   it("leaves it to the sums when its id is no good", () => {
     const facts = codex(meta(), context("m"), record(`${MARK} no id`, 100, 5), count(sums(100, 5), sums(100, 5)))
     expect(facts.tokens).toEqual([{ model: "m", ...NONE, input: 100, output: 5 }])
+    expect(facts.replies).toBeNull()
   })
 })
 

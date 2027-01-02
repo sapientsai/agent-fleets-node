@@ -41,7 +41,7 @@ import { type History, noHistory, openHistory, WRITE_EVERY_MS } from "./history"
 import { ask, LIMIT_MS } from "./hub"
 import { type Keeper, noInventory, openInventory } from "./inventory"
 import { type Ended, runJob } from "./job"
-import { isIndexed, type Local, readLocal, type Switches, switchesOf } from "./local"
+import { isIndexed, type Local, readLocal, type Switches, switchesOf, tellsSessions } from "./local"
 import { log } from "./log"
 import { loadOutbox, saveOutbox } from "./outbox"
 import { askForSwitch, loadPointer, type Pointer } from "./pointer"
@@ -50,6 +50,8 @@ import { helperVersion, isUpdating, ROOT_TOOLS, rootFault, type RootTools, runRo
 import { lookAtRunning, type ProcessSource, RUNNING_LIMITS, type RunningLimits } from "./running"
 import { openSessions, type Sessions, SESSIONS_DB } from "./session-db"
 import { INDEX_LIMITS, type IndexLimits, type IndexState, lookIntoSessions, NO_INDEX } from "./session-index"
+import type { SessionsToTell } from "./session-telling"
+import type { LeftOut } from "./session-told"
 import { lookAtSessions, SESSION_LIMITS, type SessionLimits } from "./sessions"
 import { lookAtSetup, SETUP_LIMITS, type SetupLimits } from "./setup"
 import { dropVersion, FETCH_MS, keepOnly, stage } from "./stage"
@@ -155,6 +157,20 @@ export type NodeStatus = Wire<{
     readonly tooLong: number
     readonly broken: number
     readonly why: string | null
+  }
+  /**
+   * What the hub has of the sessions: how many rows it kept, or null when it has not said so yet, how many wait, and how many projects
+   * may be named. Then how many sessions have no row and why, and why the hub is not told of the others. Not there unless the owner
+   * turned it on. 0.7.0 doesn't know it.
+   */
+  readonly sessionsTold?: {
+    readonly kept: number | null
+    readonly waiting: number
+    readonly projects: number
+    readonly noTime: number
+    readonly sameId: number
+    readonly odd: number
+    readonly notTold: string | null
   }
   /**
    * The mark of the `local.json` that the node started with, and what of it is on, or null when that was no good. Not there on trial.
@@ -306,6 +322,9 @@ export const openNode = ({
   /** The index of the sessions, or why there is none. It is opened with the first look, and only when the owner turned it on. */
   const index = Ref(None<Either<Error, Sessions>>())
   const indexNow = Ref(None<IndexState>())
+  /** What came of giving the rows for the hub their numbers, the last time, and whether it went well once since the start. */
+  const numbered = Ref(None<Either<Error, LeftOut>>())
+  const isNumbered = Ref(false)
   const lookingAtIndex = Ref(None<Promise<void>>())
   const nextIndex = Ref(0)
   /** The rules, or why there are none that count. */
@@ -419,6 +438,47 @@ export const openNode = ({
       .forEach((l) => withInventory((i) => found.set(i.toCount(l, now()))))
     return found.get()
   }
+  const openedIndex = (): Option<Sessions> => index.get().flatMap((made) => made.toOption())
+  /** Only after a whole look since the start, or a row could still have the name of a project that is no longer listed. */
+  const sessionsToTell = (): Option<SessionsToTell> => openedIndex().filter(() => isNumbered.get())
+  const numberSessions = (store: Sessions): void =>
+    local
+      .get()
+      .filter((l) => tellsSessions(l) && !isStopping.get())
+      .forEach(({ projects }) => {
+        const made = store
+          .number(projects)
+          .tapLeft((e) => log.warn(`the sessions have no new rows for the hub: ${e.message}`))
+        numbered.set(Option(made))
+        if (made.isRight()) isNumbered.set(true)
+      })
+  /** Nothing unless it is on. */
+  const sessionsTold = (): Pick<NodeStatus, "sessionsTold"> =>
+    local
+      .get()
+      .filter(tellsSessions)
+      .fold(
+        () => ({}),
+        ({ projects }) => {
+          const upTo = openedIndex().flatMap((store) => telling.sessionsUpTo(store.epoch))
+          const { kept, waiting } = openedIndex()
+            .flatMap((store) => Try(() => store.countTold(upTo.getOrElse(() => 0))).toOption())
+            .getOrElse(() => ({ kept: 0, waiting: 0 }))
+          const leftOut = numbered
+            .get()
+            .flatMap((made) => made.toOption())
+            .getOrElse(() => ({ noTime: 0, sameId: 0, odd: 0 }))
+          const notTold = index
+            .get()
+            .flatMap((made) => made.swap().toOption())
+            .orElse(() => numbered.get().flatMap((made) => made.swap().toOption()))
+            .map((e) => e.message)
+            .orElse(() => Option(isNumbered.get() ? undefined : "not all of them are read yet since the start"))
+            .orElse(telling.sessionsFault)
+          const count = { kept: upTo.map(() => kept).orNull(), waiting, projects: projects.length }
+          return { sessionsTold: { ...count, ...leftOut, notTold: notTold.orNull() } }
+        },
+      )
   const beganAt = performance.now()
   /** What the machine has is true without a hub too, so a hub that is away delays the look and doesn't keep it off. */
   const lookAnyway = (): void => {
@@ -519,11 +579,13 @@ export const openNode = ({
       // What it read before something else began is kept, and counts.
       const why = Option("something else began, so it goes on after that")
       indexNow.set(seen.orElse(() => indexNow.get().map((before) => ({ ...before, ...store.count(), why }))))
+      // While there is more to read, the numbers of a session can be too low.
+      seen.filter((s) => !s.isMore).forEach(() => numberSessions(store))
       return seen.isSome()
     })
     return { noted, over }
   }
-  /** Reads the sessions, only when the owner turned that on. Beside the other looks, since it can take many turns. No hub hears of it. */
+  /** Reads the sessions, only when the owner turned that on. Beside the other looks, since it can take many turns. A hub hears of it only with `tellSessions` on. */
   const noteSessions = (): void => {
     if (performance.now() - beganAt < limits.firstLookMs) return
     if (lookingAtIndex.get().isSome() || !mayLook() || !local.get().exists(isIndexed)) return
@@ -580,7 +642,7 @@ export const openNode = ({
             .map(({ name, state, failures, ranToday, lastRanAt }) => ({ name, state, failures, ranToday, lastRanAt })),
         ),
       )
-      telling.go(config, h, { changes: changesToTell, counts: countsToTell })
+      telling.go(config, h, { changes: changesToTell, counts: countsToTell, sessions: sessionsToTell })
     })
   /** With no launcher there is nothing to be taken back to. With one, an `update.json` that can't be read says nothing. */
   const isOnTrial = (): boolean =>
@@ -1034,6 +1096,7 @@ export const openNode = ({
         () => ({}),
         ({ isMore: _, why: notAll, ...read }) => ({ sessionIndex: { ...read, why: notAll.orNull() } }),
       ),
+      ...sessionsTold(),
       ...startedWith.get().fold(
         () => ({}),
         (mark) => ({ settings: { mark, isOn: local.get().map(switchesOf).orNull() } }),

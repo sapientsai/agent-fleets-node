@@ -43,6 +43,8 @@ Once a minute at most, and only when there is something new, it also sends these
 - how many git clones, rule files, skills, sessions and the like are here, and how many agent programs run. Never which. 0.4.0 doesn't send this,
 - how each rule is doing by which the machine mends itself.
 
+**Only if you turn on `tellSessions`** it also sends one row of numbers, an id and times for each session of an agent program. 0.7.0 can't do this. See below.
+
 ## Keep it running
 
 First put the program where nothing else will move or empty it:
@@ -146,6 +148,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sapientsai.fle
 | Noting which agent programs run                        | `{ "localVersion": 1, "agentRunning": false }`            |
 | Telling the hub how many there are of these four       | `{ "localVersion": 1, "counts": false }`                  |
 
+Reading the sessions, and telling the hub of each, are off until you turn them on with `sessionIndex` and `tellSessions`.
+
 Then start the node again. The release of the system is still told, because there is no switch for it. The load that the hub was told before stays there, and `history.db` stays on this machine until you delete it.
 
 - **`history`** is on when it is left out, or when there is no file. The node then keeps one sample a minute of how busy the machine was: the processor, the memory, the disk and the graphics card, each as a share from 0 to 100. The hub is told them once a minute, when there are new ones.
@@ -160,7 +164,9 @@ Then start the node again. The release of the system is still told, because ther
 - **`repoDirs`** names at most 8 folders to look for git clones in, each by its full path. Without it, none is looked for. See below.
 - **`agentSetup`** is on when it is left out. The node then keeps which rule files, skills, commands, plugins and tool servers the agent programs `claude` and `codex` have, by name and hash. The names and hashes stay on this machine. See below.
 - **`agentSessions`** is on when it is left out. The node then keeps how many sessions each agent program has, in which projects, and when the last one was active. To count them it opens none. The hub is told no more than how many. See below.
-- **`sessionIndex`** is **off** when it is left out. With `true` the node also reads the sessions, and keeps numbers, ids and times of each on this machine. It needs `inventory` and `agentSessions` on. The hub is told nothing of it. See below. 0.5.1 doesn't know this key. It passes over it, and its `status` names it.
+- **`sessionIndex`** is **off** when it is left out. With `true` the node also reads the sessions, and keeps numbers, ids and times of each on this machine. It needs `inventory` and `agentSessions` on. By itself it tells the hub nothing. See below. 0.5.1 doesn't know this key. It passes over it, and its `status` names it.
+- **`tellSessions`** is **off** when it is left out. With `true` the hub is told one row of numbers, an id and times for each of those sessions. It needs `sessionIndex` on. What was told can't be taken back. See below. 0.7.0 doesn't know this key and the next. It passes over them, and its `status` names them.
+- **`projects`** names at most 32 folders, each with a name of your own, for `tellSessions`. Without it, the hub is told no name of any project. See below.
 - **`agentRunning`** is on when it is left out. The node then notes every 5 minutes which agent programs run, how many of each, since when, and in which folders. It keeps no word of what they were started with. The hub is told no more than how many. See below.
 - **`counts`** is on when it is left out. The hub is then told how many there are of what is only kept here: git clones, what the agent programs have, their sessions, and how many run. Never which. See below. 0.4.0 doesn't know this key. It passes over it, and its `status` names it.
 - **`heal`** is the list of rules by which the machine mends itself. See below.
@@ -309,7 +315,7 @@ The node keeps in which projects `claude` and `codex` have sessions, how many, a
 
 ### What is in the sessions, in numbers
 
-**This is off. Nothing is read until you turn it on** with `{ "localVersion": 1, "sessionIndex": true }` in `local.json`, and start the node again. Then the node opens the sessions that it counts, those of `claude` and `codex`, and the files of their helpers. It also opens those of `antigravity`, the command line of Antigravity, which it doesn't count for the hub. It keeps one row for each in `sessions.db`. **Nothing of it leaves this machine:** the hub is sent the same requests as without it. Turned off again, the node takes `sessions.db` away when it starts.
+**This is off. Nothing is read until you turn it on** with `{ "localVersion": 1, "sessionIndex": true }` in `local.json`, and start the node again. Then the node opens the sessions that it counts, those of `claude` and `codex`, and the files of their helpers. It also opens those of `antigravity`, the command line of Antigravity, which it doesn't count for the hub. It keeps one row for each in `sessions.db`. **Nothing of it leaves this machine by this key:** the hub is sent the same requests as without it. Only `tellSessions` changes that, and the next part says how. Turned off again, the node takes `sessions.db` away when it starts.
 
 **What is kept of a session:**
 
@@ -320,12 +326,13 @@ The node keeps in which projects `claude` and `codex` have sessions, how many, a
 - who did the last thing (`last`): `person` or `program` asked for something, `said` is the agent that spoke, `call` is a tool that was asked for and gave nothing back yet, `result` is a tool that did, and `stopped` is a person who cut the agent off
 - whether a person or a program started it (`startedBy`), as far as the agent program says. A person at a prompt and another program that types at one look the same
 - the tokens of each model (`tokens`): `input`, `output`, `cacheRead`, and what was written to the cache for 5 minutes, for 1 hour, or with no word of how long (`cacheWrite5m`, `cacheWrite1h`, `cacheWrite`). No prices
+- how many replies the agent gave (`replies`), those of its helpers with them. It is null where the program gives a reply no id, as older versions of `codex` may not. For `claude` a reply is one answer of the model, and there can be many to one request
 - how many helpers with a file of their own it had (`helpers`)
 - how many of its lines were passed over: too long, or no JSON (`tooLong`, `broken`).
 
 **What is never kept or shown:** what anybody said or typed, what went into a tool or came out of it, what is in a file, a title, or a summary. To tell who a text is from, the node looks at its first words, and then lets go of them. The file's own name and place are kept only as a hash.
 
-- **The tokens of a helper count for the session that it helps,** each under its own model. A helper is an agent that the agent started, and it changes nothing else of that session: not what was asked, who did the last thing, or the times. For `claude` these are the files `agent-*.jsonl` in the folder `subagents` of the session, up to 3 folders further down. For `codex` they are among the session files, and their first line says whom they help. So `codex` has fewer sessions here than in the count of files that the hub is told, and that count is as it was. A helper whose session isn't here is counted in `fleet-node status`, and added to nobody.
+- **The tokens of a helper count for the session that it helps,** each under its own model. A helper is an agent that the agent started, and but for the number of replies it changes nothing else of that session: not what was asked, who did the last thing, or the times. For `claude` these are the files `agent-*.jsonl` in the folder `subagents` of the session, up to 3 folders further down. For `codex` they are among the session files, and their first line says whom they help. So `codex` has fewer sessions here than in the count of files that the hub is told, and that count is as it was. A helper whose session isn't here is counted in `fleet-node status`, and added to nobody.
 - **A reply counts once on this machine,** however many lines and files it is on. A session that goes on from another can begin with all that was said there. `claude` and `codex` give each reply an id, and a copy has the same one. So the tokens count in the file that was made first, as the file system says. When that one goes away, they count in the next. After files were put back from a backup the first can be another one, but a reply still counts once.
 - **How it knows a reply again:** `sessions.db` has 6 bytes of a hash of each id, about 23 bytes with all that goes with it. It keeps 600,000 of them, or 14 MB. When there are more, those of the files that changed longest ago are let go, and `status` says of how many files. Their tokens stay. But if one of these is copied after that, the copy counts again.
 - **Where `codex` names no reply,** as older versions may not, its sums are taken, and a copy counts again.
@@ -346,6 +353,72 @@ The node keeps in which projects `claude` and `codex` have sessions, how many, a
 - **After an update that reads the lines in another way, all is read again.** `sessions.db` is emptied at the start, and fills as at first. So for some minutes `fleet-node sessions` shows only some of them.
 
 `fleet-node sessions` shows them, the last active first. It shows 20, and more with `--limit <number>`. `--json` has all that is kept. `fleet-node status` says whether this is on, how many of the files were read, how many are of helpers, and why not all were read.
+
+### Telling the hub of each session
+
+**This is off. With `"tellSessions": true` the hub is told of each session that the node read: which agent program it is of, its id, when it began and last did something, who did the last thing, who started it, how many requests, replies and helpers there were, and the tokens of each model. What was told can't be taken back:** the hub may keep it after you turn this off, and after the session is gone from this machine.
+
+```json
+{
+  "localVersion": 1,
+  "sessionIndex": true,
+  "tellSessions": true,
+  "projects": [{ "name": "shop", "path": "/srv/shop" }]
+}
+```
+
+Start the node again after a change. **See first what would leave:** with only `sessionIndex` on, `fleet-node sessions --told` prints just the rows that the hub would get. It asks no hub. It goes by `local.json` as it is now, so it also shows what a new entry in `projects` would do.
+
+This is all of it, in the key `sessions` of `POST v1/history`:
+
+```json
+{
+  "epoch": "3b9d1f62-84a7-4c05-b2de-6f10c9a8e743",
+  "after": 40,
+  "rows": [
+    {
+      "seq": 41,
+      "agent": "claude",
+      "id": "0f0f0f0f-0000-4000-8000-00000000000c",
+      "startedAt": 1798000000000,
+      "lastAt": 1798000360000,
+      "last": "said",
+      "startedBy": "person",
+      "asked": 3,
+      "replies": 12,
+      "helpers": 1,
+      "tokens": [
+        {
+          "model": "model-a",
+          "input": 120,
+          "output": 4500,
+          "cacheRead": 90000,
+          "cacheWrite5m": 0,
+          "cacheWrite1h": 800,
+          "cacheWrite": 0
+        }
+      ],
+      "project": "shop"
+    }
+  ]
+}
+```
+
+- **Never told:** a folder, a branch, a git clone, a title, a price, or a word that anybody said or typed. A model on your own machine can have the path of its file as its name. Its tokens are then told under `null`.
+- **A name of a project is told only if you wrote it in `projects`.** It is the word that you wrote there, and nothing that the node read. A session whose folder is that path, or is below it, has the name. When more than one fits, the longest path counts. All other sessions have no key `project` at all.
+- **An entry of `projects`** has a `name` of 1 to 63 small letters, digits and dashes, and the full `path` of a folder. `~` is not one. Two paths may have the same name. One that isn't right names nothing, and `fleet-node status` says why.
+- **When you take a project off the list,** its sessions are told again without the name. The hub may still keep what it was told before.
+- **`seq`** is a number that a row gets when something in it changed, one higher each time. **`epoch`** is a made-up name for this `sessions.db`. The hub answers with the epoch and the highest `seq` that it has, as `"sessions": { "epoch": "…", "upTo": 41 }`, and the node goes on after that. So each row is told once, and again only when it changed. The hub puts it in the place of the one before.
+- **`after`** is the number that the node goes on after: what it takes the hub to have, and 0 when it only asks. **A hub that holds less of that epoch takes none of the rows,** and answers with what it holds. The node then tells it all after that. So a hub that was put back from a copy gets back what it lost, once a session here changes or the node starts again.
+- **When `sessions.db` itself was put back from a copy,** some rows can stay untold until they change again, because neither side can see it.
+- **All is told anew** to another hub, and when `sessions.db` was made anew. Turning `sessionIndex` off takes that file away, so it does that too. Turning only `tellSessions` off and on does not.
+- **Not told:** a session with no time in it, and one with something that can't be told, such as an id with other signs than letters, digits, dashes and underscores. When two files have the same id, only the one that was active last is told. `fleet-node status` says how many were left out, and why.
+- **A session that goes away here** is not taken back from the hub.
+- **When:** after a look at the sessions, once a minute at most, in requests of their own. The samples and all the rest go first. What isn't done when the next ones are due is cut off, and goes on after them.
+- **How much:** at most 100 rows and 128 KB in one request.
+- **A hub that doesn't take them** is asked again in an hour, and `fleet-node status` says so. It gets all the rest as before.
+
+`fleet-node status` says whether the hub is told, how many it has, how many wait, and how many projects have a name.
 
 ### Which agent programs run now
 

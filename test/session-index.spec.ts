@@ -117,7 +117,14 @@ describe("a look into the sessions", () => {
     expect(w.rows()).toEqual([
       {
         ...{ agent: "claude", id: "one", folder: "/srv/shop/web", branch: "main", clone: null, helpers: 0 },
-        ...{ startedAt: Date.parse(at(1)), lastAt: Date.parse(at(2)), asked: 1, last: "said", startedBy: "person" },
+        ...{
+          startedAt: Date.parse(at(1)),
+          lastAt: Date.parse(at(2)),
+          asked: 1,
+          last: "said",
+          startedBy: "person",
+          replies: 1,
+        },
         tokens: [
           {
             model: "model-a",
@@ -130,7 +137,14 @@ describe("a look into the sessions", () => {
       },
       {
         ...{ agent: "codex", id: CODEX, folder: "/srv/other", branch: null, clone: null, helpers: 0 },
-        ...{ startedAt: Date.parse(at(0)), lastAt: Date.parse(at(1)), asked: 0, last: "said", startedBy: "program" },
+        ...{
+          startedAt: Date.parse(at(0)),
+          lastAt: Date.parse(at(1)),
+          asked: 0,
+          last: "said",
+          startedBy: "program",
+          replies: 0,
+        },
         ...{ tokens: [], tooLong: 0, broken: 0 },
       },
     ])
@@ -328,7 +342,7 @@ describe("a helper with a file of its own", () => {
     const tokens = { input: 2, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWrite: 0 }
     expect(w.rows()).toHaveLength(2)
     expect(w.row("one")).toEqual({
-      ...{ ...before, helpers: 2 },
+      ...{ ...before, helpers: 2, replies: 4 },
       tokens: [
         { model: "model-a", ...tokens, output: 110 },
         { model: "model-b", ...tokens, output: 1007 },

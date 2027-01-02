@@ -18,6 +18,7 @@ import {
 import { because } from "./files"
 import type { History } from "./history"
 import { ask, statusOf } from "./hub"
+import { openSessionTelling, type SessionsToTell } from "./session-telling"
 
 const LIMIT_MS = 10_000
 export type TellingLimits = {
@@ -44,15 +45,20 @@ export type Telling = {
   readonly changesFault: () => Option<string>
   /** The same for the counts. */
   readonly countsFault: () => Option<string>
+  /** Why the hub has not got the sessions, and how far it is with those of this epoch, when it has said so. */
+  readonly sessionsFault: () => Option<string>
+  readonly sessionsUpTo: (epoch: string) => Option<number>
   /** Once no request is under way. */
   readonly settled: () => Promise<void>
   readonly close: () => Promise<void>
 }
-/** Each is asked only when a request may be due. */
+/** Each is asked only when a request may be due, and throws nothing. */
 export type More = {
   readonly changes: () => Option<ReadonlyArray<Change>>
   /** Made anew each time. */
   readonly counts: () => Option<Counts>
+  /** None when the owner has not turned it on, or when they are not known yet. */
+  readonly sessions: () => Option<SessionsToTell>
 }
 /** What goes along with the samples when the hub was not told it yet. */
 type News = {
@@ -113,7 +119,15 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
   /** When the hub last kept the counts, by a clock that nobody can set. */
   const countsKeptAt = Ref(0)
 
-  const settled = (): Promise<void> => now.get().getOrElse(() => Promise.resolve())
+  const sessions = openSessionTelling(limits.tellAgainMs, warn)
+  /** What is told of the sessions just now, and what cuts it off. */
+  const beside = Ref(Promise.resolve())
+  const cut = Ref(new AbortController())
+
+  const settled = async (): Promise<void> => {
+    await now.get().getOrElse(() => Promise.resolve())
+    await beside.get()
+  }
   const failed = (e: Error): false => {
     if (stop.signal.aborted) return false
     const isUnknown = statusOf(e).exists((s) => s === 404 || s === 405)
@@ -189,6 +203,23 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
       )
     if (goesOn && !stop.signal.aborted) await talk(config, history, more)
   }
+  /** After the rest, and never at the same time. A fault in it makes only the sessions wait. */
+  const tellSessions = (config: NodeConfig, history: History, more: More): void => {
+    if (stop.signal.aborted || fault.get().isSome() || !sessions.isDue()) return
+    const { signal } = cut.get()
+    beside.set(
+      more.sessions().foldAsync(
+        () => Promise.resolve(),
+        (ours) => sessions.tell(config, history.epoch, ours, AbortSignal.any([stop.signal, signal])),
+      ),
+    )
+  }
+  /** The samples are due, so what is under way of the sessions ends first, and at once. */
+  const begin = async (config: NodeConfig, history: History, more: More): Promise<void> => {
+    cut.getAndSet(new AbortController()).abort()
+    await beside.get()
+    await talk(config, history, more).catch((e: unknown) => void failed(because(e as Error)))
+  }
   return {
     go: (config, history, more) => {
       const who = `${config.hub} ${config.credential}`
@@ -199,13 +230,15 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
         notBefore.set(0)
         changesPart.forget()
         countsPart.forget()
+        sessions.forget()
       }
       if (performance.now() < notBefore.get()) return
       now.set(
         Option(
-          talk(config, history, more)
-            .catch((e: unknown) => void failed(because(e as Error)))
-            .finally(() => now.set(None())),
+          begin(config, history, more).finally(() => {
+            now.set(None())
+            tellSessions(config, history, more)
+          }),
         ),
       )
     },
@@ -214,6 +247,8 @@ export const openTelling = (limits: TellingLimits, warn: (text: string) => void)
     fault: () => fault.get(),
     changesFault: changesPart.fault,
     countsFault: countsPart.fault,
+    sessionsFault: sessions.fault,
+    sessionsUpTo: sessions.upTo,
     settled,
     close: () => {
       stop.abort()
