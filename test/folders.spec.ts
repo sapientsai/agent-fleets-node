@@ -179,5 +179,5 @@ describe("a reading of this very machine", () => {
     expect(hub.results).toMatchObject([{ state: "done" }])
     const sent = hub.seen.at(-1)!.body.reading
     expect(hostReadingIn(sent, "box-a", Date.now()).orThrow()).toMatchObject({ host: "box-a" })
-  }, 20_000)
+  })
 })

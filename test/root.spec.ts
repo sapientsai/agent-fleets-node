@@ -157,15 +157,15 @@ describe("run-command", () => {
   })
   it("is ended at its time limit, and when the node stops", async () => {
     const late = await setUp(undefined, { commandMs: 1000 })
-    late.hub.orders.push(command("sleep 30"))
+    late.hub.orders.push(command("sleep 180"))
     await syncUntil(late.node, () => late.hub.results.length === 1)
     expect(late.hub.results[0]).toMatchObject({ why: "it ran past its 1 seconds, and was ended" })
     const { hub, p, node } = await setUp()
-    hub.orders.push(command("sleep 30"))
+    hub.orders.push(command("sleep 180"))
     await node.sync()
     await node.close()
     expect(auditOf(p).at(-1)).toMatchObject({ result: { why: "the node was stopped, and ended it" } })
-  }, 15_000)
+  })
 })
 
 describe("run-command-root", () => {

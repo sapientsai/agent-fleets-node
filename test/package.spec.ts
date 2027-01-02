@@ -157,7 +157,7 @@ describe("what is built", () => {
     const { version } = JSON.parse(readFileSync("node_modules/fleet-collector/package.json", "utf8")) as Package
     expect(hub.seen[0]!.body.node).toMatchObject({ programVersion: pkg.version, launcherVersion: null })
     expect(hub.seen[0]!.body.reading).toMatchObject({ collector: { name: "agent-fleets-collector", version } })
-  }, 30_000)
+  })
   it("runs with no other package there", () => {
     expect(node(join(dist, "cli.js"), "--help")).toMatchObject({
       ...{ status: 0, stderr: "", stdout: expect.stringContaining("fleet-node join") },
