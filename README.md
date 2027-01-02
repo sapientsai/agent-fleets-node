@@ -25,7 +25,7 @@ fleet-node install           # put it in a place of its own, with a launcher
 fleet-node units --systemd   # or --launchd: print a file that keeps it running
 ```
 
-[docs/node.md](docs/node.md) has the rest: how to keep it running and up to date, what `policy.json` allows, the actions that a person approves, and its files.
+[docs/node.md](docs/node.md) has the rest: how to keep it running and up to date, what `policy.json` allows, what `local.json` turns on and off, the actions that a person approves, and its files. A change in `local.json` counts from the next start of the node.
 
 ## For a hub
 

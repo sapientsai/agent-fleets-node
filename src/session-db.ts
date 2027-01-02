@@ -5,9 +5,10 @@
  * nothing of `inventory.db` or `history.db`. It can always be made again from the files of the sessions.
  */
 import { createHash } from "node:crypto"
+import { statSync } from "node:fs"
 import type { DatabaseSync } from "node:sqlite"
 
-import { type Either, Map, Option, Try, type Wire } from "functype"
+import { type Either, Left, Map, Option, Right, Try, type Wire } from "functype"
 
 import { type DbFile, inOne, numberIn, openDb, readDb, whyOf } from "./database"
 import type { Places } from "./files"
@@ -91,6 +92,11 @@ const DB_VERSION = 2
 const READER = 3
 /** Well under the 64 MB at which a file is thrown away. */
 export const MOST_DB_BYTES = 48 * 1024 * 1024
+/**
+ * SQLite begins its log again from the front at about 4 MB, and never makes the file smaller. And it can't begin again while another
+ * program holds the database in a read. So over this the log is cut back here, or nothing is written until it can be.
+ */
+export const MOST_LOG_BYTES = 8 * 1024 * 1024
 /**
  * `name` is what a helper calls its session by: the key for `claude`, and the id for the others. A reply is the first 6 bytes of a hash.
  * Of 600,000, the odds that any two are the same by chance are under 1 in 1,000.
@@ -191,11 +197,18 @@ const keptOf = (facts: SessionFacts, isHelper: boolean): SessionFacts => {
 /** What is in use. What was taken out is free for the next. */
 const bytesIn = (db: DatabaseSync): number =>
   (numberIn(db, "PRAGMA page_count") - numberIn(db, "PRAGMA freelist_count")) * numberIn(db, "PRAGMA page_size")
+const logBytes = (db: DatabaseSync): number => Try(() => statSync(`${db.location() ?? ""}-wal`).size).getOrElse(() => 0)
+/** It waits up to a second for the other program. Throws what SQLite throws. */
+const isLogShort = (db: DatabaseSync, most: number): boolean => {
+  if (logBytes(db) <= most) return true
+  db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()
+  return logBytes(db) <= most
+}
 type Holder = { readonly num: number; readonly key: string; readonly bornAt: number; readonly isCounted: boolean }
 const isOlder = (a: Pick<Holder, "key" | "bornAt">, b: Pick<Holder, "key" | "bornAt">): boolean =>
   a.bornAt < b.bornAt || (a.bornAt === b.bornAt && a.key < b.key)
 const sessionsOf =
-  (mostBytes: number) =>
+  (mostBytes: number, mostLog: number) =>
   (db: DatabaseSync): Sessions => ({
     places: () =>
       Try(() =>
@@ -236,8 +249,10 @@ const sessionsOf =
         }
       }).toEither(whyOf),
     save: (row) =>
-      Try(() => {
-        if (bytesIn(db) >= mostBytes) return false
+      Try<Either<Error, boolean>>(() => {
+        if (!isLogShort(db, mostLog))
+          return Left(new Error("another program holds it open, so nothing is written until it lets go"))
+        if (bytesIn(db) >= mostBytes) return Right(false)
         const { key, agent, bornAt, again, helps, place: p, reading } = row
         const isHelper = reading.isHelper || helps.isSome()
         const f = keptOf(reading.facts, isHelper)
@@ -266,8 +281,10 @@ const sessionsOf =
             UPDATE file SET again = 'due' WHERE num IN (SELECT takenFrom FROM nowRead);`)
           db.exec("DELETE FROM nowRead")
         })
-        return true
-      }).toEither(whyOf),
+        return Right(true)
+      })
+        .toEither(whyOf)
+        .flatMap((saved) => saved),
     drop: (keys) =>
       Try(() =>
         inOne(db, () => {
@@ -329,7 +346,7 @@ const sessionsOf =
     close: () => void Try(() => db.close()),
   })
 const NAME = { name: "sessions.db", version: DB_VERSION } as const
-const fileOf = (mostBytes: number): DbFile<Sessions> => ({
+const fileOf = (mostBytes: number, mostLog: number): DbFile<Sessions> => ({
   ...NAME,
   make: (db) => db.exec(NEW),
   use: (db) => {
@@ -337,7 +354,7 @@ const fileOf = (mostBytes: number): DbFile<Sessions> => ({
     // Numbers that were read in two ways would not go together.
     if (numberIn(db, `SELECT count(*) FROM file WHERE reader <> ${READER}`) > 0)
       inOne(db, () => db.exec("DELETE FROM reply; DELETE FROM file"))
-    return Option(sessionsOf(mostBytes)(db))
+    return Option(sessionsOf(mostBytes, mostLog)(db))
   },
 })
 export const SESSIONS_DB = NAME.name
@@ -345,7 +362,8 @@ export const openSessions = (
   places: Places,
   say: (text: string) => void,
   mostBytes = MOST_DB_BYTES,
-): Either<Error, Sessions> => openDb(places, fileOf(mostBytes), say)
+  mostLog = MOST_LOG_BYTES,
+): Either<Error, Sessions> => openDb(places, fileOf(mostBytes, mostLog), say)
 export type Listed = { readonly all: number; readonly sessions: ReadonlyArray<Session> }
 /** The last active first, and no more than so many. It writes nothing, and can be read while the node runs. */
 export const readSessions = (places: Places, most: number): Either<Error, Listed> =>

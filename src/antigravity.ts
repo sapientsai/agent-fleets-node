@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { type Either, Left, List, Map, Option, Right, Try } from "functype"
 
 import { isAbsent } from "./clone"
-import { readUrl } from "./database"
+import { numberIn, readUrl } from "./database"
 import { because } from "./files"
 import { isShownPath } from "./find"
 import { idIn } from "./session-lines"
@@ -29,6 +29,10 @@ export type Origins = Map<string, Origin>
 const READ = `
   SELECT conversation_id, workspace_uris, parent_conversation_id FROM conversation_summaries
   WHERE conversation_id IN (SELECT value FROM json_each(?))
+`
+/** A view can hold a query that never ends, and nothing else would run meanwhile. One that a module makes has no page of its own. */
+const IS_PLAIN = `
+  SELECT count(*) AS n FROM sqlite_schema WHERE name = 'conversation_summaries' AND type = 'table' AND rootpage > 0
 `
 /** It throws for any address but one of a file on this machine. */
 const pathIn = (address: unknown): Option<string> =>
@@ -66,13 +70,17 @@ const readAt = (path: string, ids: ReadonlyArray<string>): Either<Error, Origins
   const url = pathToFileURL(path)
   url.searchParams.set("immutable", "1")
   return readUrl(url, (db) =>
-    Map(
-      db
-        .prepare(READ)
-        .all(JSON.stringify(ids))
-        .map((row) => [String(row.conversation_id), originIn(row)] as const),
-    ),
-  )
+    numberIn(db, IS_PLAIN) === 1
+      ? Right<Error, Origins>(
+          Map(
+            db
+              .prepare(READ)
+              .all(JSON.stringify(ids))
+              .map((row) => [String(row.conversation_id), originIn(row)] as const),
+          ),
+        )
+      : Left<Error, Origins>(new Error("it has no plain table of sessions")),
+  ).flatMap((read) => read)
 }
 /** Of these sessions. One that is not in the list yet is not in the answer, and with no list none is. */
 export const originsOf = async (

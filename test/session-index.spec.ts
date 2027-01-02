@@ -8,6 +8,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   truncateSync,
   unlinkSync,
@@ -70,11 +71,11 @@ const codexLines = [
 
 type Opened = { readonly path: string; readonly from: ReadonlyArray<number> }
 /** A home, its index, and a look that notes which files are opened and from where they are read. */
-const world = (files: Files, mostBytes?: number) => {
+const world = (files: Files, mostBytes?: number, mostLog?: number) => {
   const home = homeWith(files)
   const p = places()
   const warn = vi.fn<(text: string) => void>()
-  const store = openSessions(p, warn, mostBytes).orThrow()
+  const store = openSessions(p, warn, mostBytes, mostLog).orThrow()
   const opened: Array<Opened> = []
   const openFile = (async (path: string, flags: number) => {
     const from: Array<number> = []
@@ -627,6 +628,52 @@ describe("the limits", () => {
     const w = world(TWO, 1)
     expect(await w.look()).toMatchObject({ files: 2, indexed: 0, why: "sessions.db is full", isMore: false })
     expect(w.names()).toHaveLength(1)
+    w.store.close()
+  })
+})
+
+describe("the log of sessions.db", () => {
+  const LOG = 200_000
+  const logOf = (w: { readonly p: Places }) => statSync(`${dbPath(w.p, "sessions.db")}-wal`).size
+  const more = (w: { readonly home: string }, i: number) =>
+    appendFileSync(join(w.home, `${P}/one.jsonl`), typed("one", i) + said("one", i))
+
+  it("is cut back when it is over its limit", async () => {
+    const w = world(TWO, undefined, LOG)
+    const sizes: Array<number> = []
+    for (let i = 10; i < 60; i++) {
+      more(w, i)
+      expect(await w.look()).toMatchObject({ why: null })
+      sizes.push(logOf(w))
+    }
+    // One look can write a little past it.
+    expect(Math.max(...sizes)).toBeLessThan(LOG * 1.5)
+    expect(sizes.some((size, i) => i > 0 && size < sizes[i - 1]!)).toBe(true)
+    expect(w.row("one")?.asked).toBe(51)
+    w.store.close()
+  })
+  it("does not grow on while another program holds the database in a read, and the index goes on after that", async () => {
+    const w = world(TWO, undefined, LOG)
+    await w.look()
+    const other = new DatabaseSync(dbPath(w.p, "sessions.db"), { readOnly: true })
+    other.exec("BEGIN")
+    other.prepare("SELECT count(*) FROM file").get()
+    const why = "sessions.db: another program holds it open, so nothing is written until it lets go"
+    let i = 10
+    for (let isHeld = false; !isHeld && i < 99; i++) {
+      more(w, i)
+      isHeld = (await w.look()).why === why
+    }
+    const size = logOf(w)
+    expect(size).toBeLessThan(LOG * 1.5)
+    more(w, i)
+    expect(await w.look()).toMatchObject({ why, isMore: false })
+    expect(logOf(w)).toBe(size)
+    other.exec("COMMIT")
+    other.close()
+    expect(await w.look()).toMatchObject({ why: null, indexed: 2 })
+    expect(logOf(w)).toBeLessThan(LOG)
+    expect(w.row("one")?.asked).toBe(i - 10 + 2)
     w.store.close()
   })
 })

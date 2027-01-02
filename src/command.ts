@@ -29,7 +29,7 @@ import { HELPER_HINTS, helperText, sudoersHints, sudoersText } from "./helper"
 import { ask } from "./hub"
 import { install, launcherPath } from "./install"
 import { HEALTHY, LAUNCHER_ENV, nodePath, SETTLED } from "./launcher"
-import { isIndexed, loadLocal, type Local } from "./local"
+import { isIndexed, loadLocal, readLocal, type Switches, switchesOf } from "./local"
 import { log } from "./log"
 import { type NodeStatus, runNode, statusPath } from "./node"
 import { loadOutbox } from "./outbox"
@@ -199,9 +199,9 @@ const inventoryLine = ({ inventory }: NodeStatus): string => {
     (why) => `${here}. Not told to the hub: ${why}`,
   )
 }
-const indexLine = (local: Option<Local>, { sessionIndex }: Partial<NodeStatus>): string => {
-  if (local.exists((l) => l.sessionIndex && !isIndexed(l))) return "off: it needs inventory and agentSessions"
-  if (!local.exists(isIndexed)) return "off: no session is opened"
+const indexLine = (on: Option<Switches>, { sessionIndex }: Partial<NodeStatus>): string => {
+  if (on.exists((l) => l.sessionIndex && !isIndexed(l))) return "off: it needs inventory and agentSessions"
+  if (!on.exists(isIndexed)) return "off: no session is opened"
   if (sessionIndex === undefined) return "on, and none is read yet"
   const { files, indexed, helpers, alone, letGo, tooLong, broken, why } = sessionIndex
   const over = tooLong + broken > 0 ? `, lines passed over: ${tooLong} too long and ${broken} no good` : ""
@@ -242,6 +242,13 @@ const status = (places: Places, out: Out): number => {
     fault.forEach((why) => out(`folders   ${why}`))
     return 1
   }
+  const { mark, local } = readLocal(places)
+  const said = readOwn(statusPath(places), false).flatMap(jsonIn).flatMap(statusIn)
+  // A node from before this, or one on trial, doesn't say what it started with. Then the file is all there is to go by.
+  const settings = said.toOption().flatMap((s) => Option(s.settings))
+  const isChanged = settings.exists((s) => s.mark !== mark)
+  if (isChanged)
+    out("settings  local.json changed since the node started. It counts once the node is started again, and not before")
   const config = loadConfig(places)
   const code = config.fold(
     (e) => {
@@ -263,9 +270,9 @@ const status = (places: Places, out: Out): number => {
       out(`jobs      ${jobs.length === 0 ? "none" : jobs.map(([name]) => name).join(", ")}`)
     },
   )
-  const local = loadLocal(places)
   local.fold(
-    (e) => out(`local     nothing is done of its own accord: ${e.message}`),
+    (e) =>
+      out(`local     nothing is done of its own accord${isChanged ? " once it is started again" : ""}: ${e.message}`),
     ({ unknown, toolDirs, toolDirFaults, repoDirs, repoDirFaults }) => {
       if (unknown.length > 0) out(`ignored   ${unknown.join(", ")} in local.json (this version doesn't know it)`)
       const badIn = (dirs: ReadonlyArray<string>, faultOf: (dir: string) => Option<string>): ReadonlyArray<string> =>
@@ -282,44 +289,45 @@ const status = (places: Places, out: Out): number => {
         .forEach((why) => out(`ignored   in repoDirs of local.json: ${why}`))
     },
   )
-  readOwn(statusPath(places), false)
-    .flatMap(jsonIn)
-    .flatMap(statusIn)
-    .fold(
-      () => out("last sync none yet"),
-      (s) => {
-        out(`last sync ${secondsAgo(s.at)}, ${s.why ?? `the hub answered, reading ${s.reading ?? "none"}`}`)
-        out(`orders    ${s.ordersOff === null ? "taken" : `not taken: ${s.ordersOff}`}`)
-        out(`history   ${historyLine(s)}`)
-        out(`inventory ${inventoryLine(s)}`)
-        const isOn = (of: (l: Local) => boolean): boolean => local.toOption().exists((l) => l.inventory && of(l))
-        lookedLine(
-          "git clones here now",
-          Option(s.inventory?.clones),
-          isOn((l) => l.repoDirs.length > 0),
-        ).forEach((line) => out(`clones    ${line}`))
-        lookedLine(
-          "rule files, skills and the like of agent programs here now",
-          Option(s.inventory?.agentSetup),
-          isOn((l) => l.agentSetup),
-        ).forEach((line) => out(`agents    ${line}`))
-        lookedLine(
-          "sessions of agent programs here now",
-          Option(s.inventory?.agentSessions),
-          isOn((l) => l.agentSessions),
-        ).forEach((line) => out(`sessions  ${line}`))
-        out(`index     ${indexLine(local.toOption(), s)}`)
-        lookedLine(
-          "agent programs that ran at the last look",
-          Option(s.inventory?.agentRunning),
-          isOn((l) => l.agentRunning),
-        ).forEach((line) => out(`running   ${line}`))
-        Option(s.inventory?.counts?.notTold).forEach((why) =>
-          out(`counts    how many there are of each is not told to the hub: ${why}`),
-        )
-        healLines(s).forEach((line) => out(`heal      ${line}`))
-      },
-    )
+  said.fold(
+    () => out("last sync none yet"),
+    (s) => {
+      out(`last sync ${secondsAgo(s.at)}, ${s.why ?? `the hub answered, reading ${s.reading ?? "none"}`}`)
+      out(`orders    ${s.ordersOff === null ? "taken" : `not taken: ${s.ordersOff}`}`)
+      out(`history   ${historyLine(s)}`)
+      out(`inventory ${inventoryLine(s)}`)
+      const on = settings.fold(
+        () => local.toOption().map(switchesOf),
+        ({ isOn }) => Option(isOn),
+      )
+      const isOn = (of: (l: Switches) => boolean): boolean => on.exists((l) => l.inventory && of(l))
+      lookedLine(
+        "git clones here now",
+        Option(s.inventory?.clones),
+        isOn((l) => l.clones),
+      ).forEach((line) => out(`clones    ${line}`))
+      lookedLine(
+        "rule files, skills and the like of agent programs here now",
+        Option(s.inventory?.agentSetup),
+        isOn((l) => l.agentSetup),
+      ).forEach((line) => out(`agents    ${line}`))
+      lookedLine(
+        "sessions of agent programs here now",
+        Option(s.inventory?.agentSessions),
+        isOn((l) => l.agentSessions),
+      ).forEach((line) => out(`sessions  ${line}`))
+      out(`index     ${indexLine(on, s)}`)
+      lookedLine(
+        "agent programs that ran at the last look",
+        Option(s.inventory?.agentRunning),
+        isOn((l) => l.agentRunning),
+      ).forEach((line) => out(`running   ${line}`))
+      Option(s.inventory?.counts?.notTold).forEach((why) =>
+        out(`counts    how many there are of each is not told to the hub: ${why}`),
+      )
+      healLines(s).forEach((line) => out(`heal      ${line}`))
+    },
+  )
   loadOutbox(places, Date.now()).fold(
     (e) => out(`results   not known: ${e.message}`),
     (waiting) => out(`results   ${waiting.length} not sent yet`),
