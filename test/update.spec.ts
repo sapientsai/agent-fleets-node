@@ -40,9 +40,10 @@ const point = (p: Places, more: object = {}): void => {
   put(pointerPath(p), JSON.stringify({ ...PLAIN, ...more }))
 }
 const pointer = (p: Places) => JSON.parse(readFileSync(pointerPath(p), "utf8")) as Record<string, unknown>
-const versionsOf = (p: Places): ReadonlyArray<string> => {
+/** In no order: as text, 0.10.0 comes before 0.8.0. */
+const versionsOf = (p: Places): ReadonlySet<string> => {
   const dir = join(p.code, "versions")
-  return existsSync(dir) ? readdirSync(dir).toSorted() : []
+  return new Set(existsSync(dir) ? readdirSync(dir) : [])
 }
 const updateTo = (version: string, { integrity }: Packed, more: object = {}): Order =>
   high("update-node", { args: { version, integrity }, ...more })
@@ -107,7 +108,7 @@ describe("an order to update", () => {
     expect(npm.asked).toEqual([`/fleet-node/-/fleet-node-${NEXT}.tgz`])
     expect(pointer(w.p)).toEqual({ ...PLAIN, previous: "0.0.9", more: 1, pending: { version: NEXT, id: order.id } })
     const dir = join(w.p.code, "versions", NEXT)
-    expect(versionsOf(w.p)).toEqual([NEXT])
+    expect(versionsOf(w.p)).toEqual(new Set([NEXT]))
     expect(readdirSync(dir, { recursive: true }).map(String).toSorted()).toEqual([
       ...["LICENSE", "dist", "dist/cli.js", "package.json"],
     ])
@@ -244,7 +245,7 @@ describe("an order to update", () => {
     const order = updateTo(version, GOOD)
     w.hub.orders.push(order)
     expect(await resultOf(w, w.open(), order)).toMatchObject([{ state: "refused", why, startedAt: null }])
-    expect([npm.asked, versionsOf(w.p), pointer(w.p), w.leave.mock.calls]).toEqual([[], [], before, []])
+    expect([npm.asked, versionsOf(w.p), pointer(w.p), w.leave.mock.calls]).toEqual([[], new Set(), before, []])
   })
   it("is refused when this machine's policy doesn't allow it", async () => {
     const w = await world()
@@ -294,7 +295,7 @@ describe("an order to update", () => {
     w.hub.orders.push(order)
     const node = w.open()
     expect(await resultOf(w, node, order)).toMatchObject([{ state: "failed", why }])
-    expect([versionsOf(w.p), pointer(w.p), w.leave.mock.calls]).toEqual([[], PLAIN, []])
+    expect([versionsOf(w.p), pointer(w.p), w.leave.mock.calls]).toEqual([new Set(), PLAIN, []])
     // It goes on as before.
     const next = command("exit 0")
     w.hub.orders.push(next)
@@ -307,7 +308,7 @@ describe("an order to update", () => {
     expect(await resultOf(w, w.open(), order)).toMatchObject([
       { state: "failed", why: "the file is not the one that was approved" },
     ])
-    expect(versionsOf(w.p)).toEqual([])
+    expect(versionsOf(w.p)).toEqual(new Set())
   })
   /** Why an update fails, on a node that gives the file so long to come. */
   const failing = async (fetchMs: number) => {
@@ -419,7 +420,7 @@ describe("after the switch", () => {
         tail: null,
       },
     ])
-    expect(versionsOf(w.p)).toEqual(["0.0.9", PROGRAM_VERSION])
+    expect(versionsOf(w.p)).toEqual(new Set(["0.0.9", PROGRAM_VERSION]))
     expect(w.confirm).not.toHaveBeenCalled()
     w.open()
     expect(results(w.p)).toHaveLength(1)
@@ -437,7 +438,7 @@ describe("after the switch", () => {
       { id: ID, state: "failed", why: "rolled back: no good sync came within 5 minutes", startedAt: null },
     ])
     // The one that was given up is taken away, and no other: nothing else has proven itself.
-    expect(versionsOf(w.p)).toEqual(["0.0.9", PROGRAM_VERSION])
+    expect(versionsOf(w.p)).toEqual(new Set(["0.0.9", PROGRAM_VERSION]))
     // The hub sends it again until it has the result, and it still isn't done again.
     w.hub.orders.push(updateTo(NEXT, GOOD, { id: ID }))
     await node.sync()
@@ -455,7 +456,7 @@ describe("after the switch", () => {
     taken(w.p)
     mkdirSync(join(w.p.code, "versions", NEXT), { recursive: true })
     w.open()
-    expect([results(w.p).length, versionsOf(w.p)]).toEqual([1, [NEXT]])
+    expect([results(w.p).length, versionsOf(w.p)]).toEqual([1, new Set([NEXT])])
   })
   it.each([
     ["that waits", { pending: { version: LATER, id: randomUUID() } }],
@@ -467,7 +468,7 @@ describe("after the switch", () => {
     for (const v of ["0.0.8", "0.0.9", PROGRAM_VERSION, LATER])
       mkdirSync(join(w.p.code, "versions", v), { recursive: true })
     w.open()
-    expect([results(w.p).length, versionsOf(w.p)]).toEqual([1, ["0.0.9", PROGRAM_VERSION, LATER]])
+    expect([results(w.p).length, versionsOf(w.p)]).toEqual([1, new Set(["0.0.9", PROGRAM_VERSION, LATER])])
   })
   it("tells of it after a good sync when the launcher's word was lost, and before it takes another order", async () => {
     const w = await world({ pointer: { current: "0.0.9", trial: { ...COMING, startedAt: 1, crashes: 0 } } })
