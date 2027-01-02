@@ -1,6 +1,6 @@
 /** An update of this program, up to the switch, and what is told of it after that. The launcher's part is made up here. */
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { None, Option } from "functype"
@@ -48,6 +48,8 @@ const versionsOf = (p: Places): ReadonlySet<string> => {
 const updateTo = (version: string, { integrity }: Packed, more: object = {}): Order =>
   high("update-node", { args: { version, integrity }, ...more })
 const lines = (p: Places) => readAudit(p).orThrow()
+/** What must come, comes: this is only for one that never does. So a machine that is slow for a while fails no test. */
+const PATIENT = { timeout: 30_000 }
 
 const kept = process.env[REGISTRY_ENV]
 let npm: Registry
@@ -85,13 +87,10 @@ const world = async (
 type World = Awaited<ReturnType<typeof world>>
 /** The one result of an order, once the hub has it. */
 const resultOf = async ({ hub }: World, node: ReturnType<typeof openNode>, order: Order) => {
-  await vi.waitFor(
-    async () => {
-      await node.sync()
-      expect(hub.results.map((r) => r.id)).toContain(order.id)
-    },
-    { timeout: 10_000 },
-  )
+  await vi.waitFor(async () => {
+    await node.sync()
+    expect(hub.results.map((r) => r.id)).toContain(order.id)
+  }, PATIENT)
   return hub.results.filter((r) => r.id === order.id)
 }
 
@@ -104,7 +103,7 @@ describe("an order to update", () => {
     const node = w.open()
     await node.sync()
     w.hub.orders.push(waiting)
-    await vi.waitFor(() => expect(w.leave).toHaveBeenCalledOnce(), 10_000)
+    await vi.waitFor(() => expect(w.leave).toHaveBeenCalledOnce(), PATIENT)
     expect(npm.asked).toEqual([`/fleet-node/-/fleet-node-${NEXT}.tgz`])
     expect(pointer(w.p)).toEqual({ ...PLAIN, previous: "0.0.9", more: 1, pending: { version: NEXT, id: order.id } })
     const dir = join(w.p.code, "versions", NEXT)
@@ -138,7 +137,7 @@ describe("an order to update", () => {
     w.hub.orders.push(updateTo(NEXT, GOOD))
     const node = w.open()
     await node.sync()
-    await vi.waitFor(() => expect(w.leave).toHaveBeenCalledOnce(), 10_000)
+    await vi.waitFor(() => expect(w.leave).toHaveBeenCalledOnce(), PATIENT)
     // Only now there is one to find.
     runs()
     for (const _ of [1, 2, 3]) {
@@ -153,7 +152,7 @@ describe("an order to update", () => {
     await vi.waitFor(async () => {
       await next.sync()
       expect(seen()).toBe(1)
-    }, 5000)
+    }, PATIENT)
     await next.close()
   })
   it("writes down which version was approved, by whom, and does so before anything is fetched", async () => {
@@ -174,42 +173,49 @@ describe("an order to update", () => {
     ])
   })
   it("makes the switch also when the hub is away, after one try", async () => {
-    const w = await world({ limits: { stagedMs: 300 } })
+    // The one try ends after this long. It is long enough to reach the hub from a slow machine.
+    const w = await world({ limits: { stagedMs: 2000 } })
     w.hub.orders.push(updateTo(NEXT, GOOD))
     const node = w.open()
-    const { answer } = w.hub
+    const before: Array<number> = []
     npm.answer = (_, res) => {
       // From now on the hub takes each request and never answers.
+      before.push(w.hub.seen.length)
       w.hub.answer = () => undefined
       res.end(GOOD.bytes)
     }
     await node.sync()
-    const seen = w.hub.seen.length
-    await vi.waitFor(() => expect(w.leave).toHaveBeenCalledOnce(), 5000)
-    expect([w.hub.seen.length - seen, answer]).toEqual([1, null])
+    await vi.waitFor(() => expect(w.leave).toHaveBeenCalledOnce(), PATIENT)
+    expect([before, w.hub.seen.length]).toEqual([[1], 2])
     expect(pointer(w.p).pending).not.toBeNull()
   })
   it("waits its turn while something else runs, and lets nothing else start meanwhile", async () => {
     const w = await world()
     const at = Date.now()
+    // The first runs for as long as this file is there, and the registry holds its answer. So nothing here hangs on how fast it goes.
+    const held = join(tempHome(), "held")
+    put(held, "")
+    const answers: Array<() => void> = []
     const [first, update, last] = [
-      command("sleep 0.4", { issuedAt: at - 3 }),
+      command(`while [ -e '${held}' ]; do sleep 0.02; done`, { issuedAt: at - 3 }),
       updateTo(NEXT, versionOf(NEXT, "other"), { issuedAt: at - 2 }),
       command("exit 0", { issuedAt: at - 1 }),
     ]
-    npm.answer = (_, res) => void setTimeout(() => res.end(GOOD.bytes), 400)
+    npm.answer = (_, res) => void answers.push(() => res.end(GOOD.bytes))
     w.hub.orders.push(first, update)
     const node = w.open()
     await node.sync()
     expect([npm.asked, lines(w.p).filter((l) => "id" in l && l.id === update.id)]).toEqual([[], []])
+    rmSync(held)
     await resultOf(w, node, first)
     await vi.waitFor(async () => {
       await node.sync()
-      expect(npm.asked).toHaveLength(1)
-    })
+      expect(answers).toHaveLength(1)
+    }, PATIENT)
     w.hub.orders.push(last)
     await node.sync()
     expect(lines(w.p).filter((l) => "id" in l && l.id === last.id)).toEqual([])
+    answers.forEach((letGo) => letGo())
     expect(await resultOf(w, node, update)).toMatchObject([{ state: "failed" }])
     expect(await resultOf(w, node, last)).toMatchObject([{ state: "done" }])
   })
@@ -322,7 +328,7 @@ describe("an order to update", () => {
   }
   it("fails when the registry has no such file, sends too much, or can't be reached", async () => {
     // Long, because 20 MB take a while on a busy machine.
-    const why = await failing(10_000)
+    const why = await failing(PATIENT.timeout)
     npm.answer = (_, res) => res.writeHead(404).end()
     expect(await why()).toBe("the registry answered 404")
     npm.answer = (_, res) => res.writeHead(302, { location: `${npm.url}/elsewhere` }).end()
@@ -346,7 +352,7 @@ describe("an order to update", () => {
     const p = places()
     const made = await stage({
       ...{ places: p, args: { version: NEXT, integrity: integrityOf(bytes) }, launcher: 1 },
-      ...{ stop: new AbortController().signal, fetchMs: 10_000 },
+      ...{ stop: new AbortController().signal, fetchMs: PATIENT.timeout },
     })
     // It got past the size. The tar of macOS then takes these zeros for an empty archive.
     expect(["the file can't be unpacked", "its package.json can't be read"]).toContain(
@@ -363,7 +369,7 @@ describe("an order to update", () => {
     w.hub.orders.push(order)
     const node = w.open()
     await node.sync()
-    await vi.waitFor(() => expect(npm.asked).toHaveLength(1))
+    await vi.waitFor(() => expect(npm.asked).toHaveLength(1), PATIENT)
     await node.close()
     expect(lines(w.p).at(-1)).toMatchObject({
       result: { state: "failed", why: "the node was stopped before the new version was ready" },
@@ -377,7 +383,7 @@ describe("an order to update", () => {
     put(join(old, "stray"), "")
     w.hub.orders.push(updateTo(NEXT, GOOD))
     await w.open().sync()
-    await vi.waitFor(() => expect(w.leave).toHaveBeenCalledOnce(), 5000)
+    await vi.waitFor(() => expect(w.leave).toHaveBeenCalledOnce(), PATIENT)
     expect(existsSync(join(old, "stray"))).toBe(false)
   })
 })
