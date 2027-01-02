@@ -89,7 +89,7 @@ describe("a job", () => {
     expect(performance.now() - began).toBeGreaterThan(1000 + GRACE_MS - 200)
     const pid = Number(readFileSync(file, "utf8"))
     await until(() => !isAlive(pid))
-  }, 15_000)
+  })
   it("ends all that it started when it is stopped", async () => {
     const file = join(tempHome(), "pid")
     const run = runJob(job(parent(file)))
@@ -99,7 +99,7 @@ describe("a job", () => {
     run.stop("enough")
     expect(await run.ended).toMatchObject({ state: "failed", why: "enough" })
     await until(() => !isAlive(pid))
-  }, 15_000)
+  })
   it("can be stopped", async () => {
     const file = join(tempHome(), "up")
     const run = runJob(job(`require("fs").writeFileSync(${JSON.stringify(file)}, ""); setTimeout(() => {}, 180000)`))

@@ -242,6 +242,8 @@ describe("a look at the processes of Linux", () => {
     // Or its own time would end it, and not the stop.
     const limits = { ...RUNNING_LIMITS, ms: 180_000 }
     const stopped = lookAtRunning(NOW, () => true, stop.signal, { platform: "linux", proc, limits })
+    // It must be at the held file by then, or there is nothing to stop.
+    await vi.waitFor(() => expect(fs.opened.filter((path) => path.endsWith("11/cmdline"))).toHaveLength(2))
     stop.abort()
     expect((await stopped.look).isNone()).toBe(true)
     held.resolve()

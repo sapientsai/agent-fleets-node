@@ -333,7 +333,7 @@ describe("an order to update", () => {
     expect(await why()).toBe("the registry could not be reached")
     process.env[REGISTRY_ENV] = "file:///tmp"
     expect(await why()).toBe(`${REGISTRY_ENV} is no address`)
-  }, 20_000)
+  })
   it("fails when the registry is too slow", async () => {
     const why = await failing(700)
     npm.answer = (_, res) => void res.write("a")

@@ -190,7 +190,7 @@ describe("fleet-node units", () => {
     }
     expect(readdirSync(home)).toEqual([])
     expect(readdirSync(".")).toEqual(cwd)
-  }, 20_000)
+  })
   it("takes the Node that it is given, by its full path only", async () => {
     const p = places()
     const given = await call(p, "units", "--systemd", "--node", "/opt/other/node")

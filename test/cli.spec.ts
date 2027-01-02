@@ -12,6 +12,7 @@ import {
   CREDENTIAL,
   events,
   fakeHub,
+  HOLDS,
   jobOrder,
   joined,
   places,
@@ -87,7 +88,7 @@ describe("fleet-node run", () => {
     const [hub, home] = [await fakeHub(), tempHome()]
     const p = placesIn(home)
     expect((await call(p, "join", hub.url, TOKEN, "--host", "box-a")).code).toBe(0)
-    writePolicy(p, { long: script("setTimeout(() => {}, 60000)", 60) })
+    writePolicy(p, { long: HOLDS })
     hub.orders.push(jobOrder("long"))
     const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", "run"], {
       ...{ env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "pipe"] },
@@ -107,14 +108,15 @@ describe("fleet-node run", () => {
     expect((await call(p, "status")).out).toMatch(/results {3}1 not sent yet/)
     put(join(p.state, "status.json"), "x")
     expect((await call(p, "status")).out).toContain("last sync none yet")
-  }, 30_000) /** A node with a job that takes its time to end. With a channel, it is as a launcher starts it. */
+  })
+  /** A node with a job that takes its time to end. With a channel, it is as a launcher starts it. */
   const busy = async (env: Readonly<Record<string, string>>, isLaunched: boolean) => {
     const [hub, home] = [await fakeHub(), tempHome()]
     const p = joined(placesIn(home), hub.url)
     const ready = join(home, "ready")
     const slow = `process.on("SIGTERM", () => setTimeout(() => process.exit(), 700));
-      require("fs").writeFileSync(${JSON.stringify(ready)}, ""); setTimeout(() => {}, 60000)`
-    writePolicy(p, { slow: script(slow, 60) })
+      require("fs").writeFileSync(${JSON.stringify(ready)}, ""); setTimeout(() => {}, 180000)`
+    writePolicy(p, { slow: script(slow, 180) })
     hub.orders.push(jobOrder("slow"))
     const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", "run"], {
       env: { PATH: process.env.PATH, HOME: home, ...env },
@@ -136,16 +138,16 @@ describe("fleet-node run", () => {
     expect(hub.seen[0]!.body.node).toMatchObject({ launcherVersion: 3 })
     await twice()
     expect([await over, events(p).at(-1)]).toEqual([0, "result"])
-  }, 30_000)
+  })
   it("stops itself and its job when the channel to its launcher closes", async () => {
     const { child, over, p } = await busy(LAUNCHED, true)
     child.disconnect()
     expect([await over, events(p).at(-1)]).toEqual([0, "result"])
-  }, 30_000)
+  })
   it("has no launcher without a channel, and then a second ctrl-c ends it at once", async () => {
     const { over, hub, twice } = await busy(LAUNCHED, false)
     expect(hub.seen[0]!.body.node).toMatchObject({ launcherVersion: null })
     await twice()
     expect(await over).toBe("SIGINT")
-  }, 30_000)
+  })
 })
